@@ -24,7 +24,8 @@ function Send-Json {
 
     $json = $Data | ConvertTo-Json -Depth 8 -Compress
     Invoke-RestMethod -Uri $Url -Method Post -ContentType 'application/json; charset=utf-8' `
-        -Headers $RequestHeaders -Body ([Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec $Timeout
+        -Headers $RequestHeaders -Body ([Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec $Timeout `
+        -DisableKeepAlive -MaximumRedirection 0
 }
 
 function Start-LocalOllama {
@@ -68,7 +69,7 @@ while ($true) {
         $wasConnected = $true
     } catch {
         if ([int]$_.Exception.Response.StatusCode -eq 401) { throw 'Home AI rejected the bridge token.' }
-        if ($wasConnected) { Write-Warning 'Home AI is temporarily unreachable. Reconnecting.' }
+        if ($wasConnected) { Write-Warning "Home AI is temporarily unreachable ($($_.Exception.Status)). Reconnecting." }
         $wasConnected = $false
         Start-Sleep -Seconds 8
         continue
