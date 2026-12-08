@@ -1,0 +1,242 @@
+const root = document.querySelector("#home-ai");
+const chatScreen = root.querySelector('[data-screen="chat"]');
+const signInScreen = root.querySelector('[data-screen="signin"]');
+const signIn = root.querySelector("[data-login]");
+const password = signIn.elements.password;
+const loginButton = signIn.querySelector("button");
+const loginError = root.querySelector("[data-login-error]");
+const chatError = root.querySelector("[data-chat-error]");
+const historyBlock = root.querySelector("[data-history-block]");
+const history = root.querySelector("[data-history]");
+const title = root.querySelector("#home-chat-title");
+const transcript = root.querySelector("[data-messages]");
+const model = root.querySelector("[data-model]");
+const prompt = root.querySelector("[data-prompt]");
+const compose = root.querySelector("[data-compose]");
+const send = root.querySelector("[data-send]");
+const status = root.querySelector("[data-status]");
+const historyKey = "home-ai-chats";
+
+const blank = () => ({ title: "New chat", messages: [] });
+let chats = [];
+let active = blank();
+let pending = null;
+let statusTimer;
+
+function alertAt(element, message = "") {
+  element.textContent = message;
+  element.hidden = !message;
+}
+
+async function request(path, body) {
+  const options = body === undefined ? {} : {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  };
+  const response = await fetch(path, options);
+  const data = await response.json();
+  if (!response.ok) {
+    if (response.status === 401 && path !== "/api/login") showSignIn();
+    throw new Error(data.error ?? "Home AI could not process the request.");
+  }
+  return data;
+}
+
+function save() {
+  try {
+    sessionStorage.setItem(historyKey, JSON.stringify(chats.slice(0, 12)));
+  } catch {
+    // Chats remain available while the page is open.
+  }
+}
+
+function getHistory() {
+  try {
+    return JSON.parse(sessionStorage.getItem(historyKey) ?? "[]");
+  } catch {
+    return [];
+  }
+}
+
+function showSignIn() {
+  clearInterval(statusTimer);
+  chatScreen.hidden = true;
+  signInScreen.hidden = false;
+  chats = [];
+  active = blank();
+  pending = null;
+  password.disabled = false;
+  loginButton.disabled = false;
+}
+
+function showChat(session) {
+  model.replaceChildren(...session.models.map(({ label, id }) => new Option(label, id)));
+  chats = getHistory();
+  active = chats[0] ?? blank();
+  signInScreen.hidden = true;
+  chatScreen.hidden = false;
+  renderStatus(session.online);
+  renderChat();
+  clearInterval(statusTimer);
+  statusTimer = setInterval(updateStatus, 6000);
+}
+
+function renderStatus(online) {
+  status.dataset.online = String(online);
+  status.textContent = online ? "Home PC online" : "Home PC offline";
+}
+
+async function updateStatus() {
+  try {
+    renderStatus((await request("/api/status")).online);
+  } catch {
+    status.dataset.online = "false";
+    status.textContent = "Connection unavailable";
+  }
+}
+
+function renderChat() {
+  title.textContent = active.title;
+  historyBlock.hidden = !chats.length;
+  history.replaceChildren();
+  for (const chat of chats) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = chat.title;
+    if (chat === active) button.setAttribute("aria-current", "true");
+    button.addEventListener("click", () => {
+      active = chat;
+      alertAt(chatError);
+      renderChat();
+      history.querySelector('[aria-current="true"]').focus();
+    });
+    history.append(button);
+  }
+  transcript.replaceChildren();
+  if (!active.messages.length && pending?.chat !== active) {
+    const empty = document.createElement("p");
+    empty.className = "home-empty";
+    empty.textContent = "What can I help with?";
+    transcript.append(empty);
+  }
+  for (const item of active.messages) appendMessage(item);
+  if (pending?.chat === active) {
+    appendMessage({ role: "user", content: pending.content });
+    appendMessage({ role: "assistant", model: pending.label, content: "Waiting for your home PC…" });
+  }
+  send.disabled = Boolean(pending) || !prompt.value.trim();
+}
+
+function appendMessage(message) {
+  const element = document.createElement("div");
+  element.className = "home-message";
+  element.dataset.role = message.role;
+  if (message.model) {
+    const label = document.createElement("span");
+    label.className = "home-author";
+    label.textContent = message.model;
+    element.append(label);
+  }
+  const paragraph = document.createElement("p");
+  paragraph.textContent = message.content;
+  element.append(paragraph);
+  transcript.append(element);
+}
+
+signIn.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  alertAt(loginError);
+  loginButton.disabled = true;
+  try {
+    await request("/api/login", { password: password.value });
+    password.value = "";
+    showChat(await request("/api/session"));
+    prompt.focus();
+  } catch (error) {
+    alertAt(loginError, error.message);
+  } finally {
+    loginButton.disabled = false;
+  }
+});
+
+root.querySelector("[data-logout]").addEventListener("click", async () => {
+  try {
+    await request("/api/logout", {});
+    try { sessionStorage.removeItem(historyKey); } catch {}
+    password.value = "";
+    prompt.value = "";
+    alertAt(loginError);
+    showSignIn();
+    password.focus();
+  } catch (error) {
+    alertAt(chatError, error.message);
+  }
+});
+
+root.querySelector("[data-new]").addEventListener("click", () => {
+  active = blank();
+  prompt.value = "";
+  alertAt(chatError);
+  renderChat();
+  prompt.focus();
+});
+
+prompt.addEventListener("input", () => { send.disabled = Boolean(pending) || !prompt.value.trim(); });
+prompt.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    if (!send.disabled) compose.requestSubmit();
+  }
+});
+
+async function getAnswer(id) {
+  for (let index = 0; index < 133; index++) {
+    const result = await request(`/api/chat/${id}`);
+    if (result.state === "complete") return result.reply;
+    if (result.state === "error") throw new Error(result.error);
+    await new Promise((resolve) => setTimeout(resolve, 1900));
+  }
+  throw new Error("The home PC took too long to respond. Try again shortly.");
+}
+
+compose.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const content = prompt.value.trim();
+  if (pending || !content) return;
+  const item = { chat: active, content, label: model.selectedOptions[0].text };
+  const modelId = model.value;
+  pending = item;
+  prompt.value = "";
+  alertAt(chatError);
+  renderChat();
+  try {
+    const messages = item.chat.messages.slice(-12).map(({ role, content }) => ({ role, content }));
+    const { id } = await request("/api/chat", { model: modelId, messages: [...messages, { role: "user", content }] });
+    const reply = await getAnswer(id);
+    if (pending !== item) return;
+    if (!item.chat.messages.length) {
+      item.chat.title = content.length > 30 ? content.slice(0, 29) + "…" : content;
+    }
+    item.chat.messages.push({ role: "user", content }, { role: "assistant", model: item.label, content: reply });
+    chats = [item.chat, ...chats.filter((chat) => chat !== item.chat)].slice(0, 12);
+    save();
+  } catch (error) {
+    if (active === item.chat && !chatScreen.hidden) {
+      if (!prompt.value) prompt.value = content;
+      alertAt(chatError, error.message);
+    }
+  } finally {
+    if (pending === item) {
+      pending = null;
+      renderChat();
+    }
+  }
+});
+
+try {
+  const session = await request("/api/session");
+  if (session.signedIn) showChat(session);
+  else showSignIn();
+} catch {
+  showSignIn();
+  alertAt(loginError, "Home AI could not connect. Try refreshing the page.");
+}

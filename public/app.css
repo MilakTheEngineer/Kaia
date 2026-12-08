@@ -1,0 +1,123 @@
+#home-ai {
+    color-scheme: light dark;
+    --home-canvas: light-dark(#fbfbf8, #171b19);
+    --home-sidebar: light-dark(#f0f3ee, #202923);
+    --home-text: light-dark(#1a2620, #edf4ee);
+    --home-muted: light-dark(#4f5e55, #b4c1b7);
+    --home-border: light-dark(#d9e2d9, #38453b);
+    --home-accent: light-dark(#245940, #bde5c7);
+    --home-on-accent: light-dark(#fff, #14271b);
+    --home-soft: light-dark(#e5efe6, #2b3e31);
+    color: var(--home-text);
+    background: var(--home-canvas);
+    font: 14px/1.55 system-ui, sans-serif;
+    border: 1px solid var(--home-border);
+    border-radius: 16px;
+    overflow: hidden;
+  }
+  #home-ai *, #home-ai *::before, #home-ai *::after { box-sizing: border-box; }
+  #home-ai [hidden] { display: none !important; }
+  #home-ai h2, #home-ai p { margin: 0; }
+  #home-ai button, #home-ai select, #home-ai input { font: inherit; color: inherit; }
+  #home-ai button, #home-ai select {
+    min-height: 36px;
+    padding: 6px 11px;
+    border: 1px solid var(--home-border);
+    border-radius: 8px;
+    background: var(--home-canvas);
+  }
+  #home-ai button:hover, #home-ai select:hover { background: var(--home-soft); }
+  #home-ai :focus-visible { outline: 2px solid var(--home-accent); outline-offset: 3px; }
+  #home-ai .home-primary { background: var(--home-accent); border-color: var(--home-accent); color: var(--home-on-accent); font-weight: 650; }
+  #home-ai .home-primary:hover { filter: brightness(0.94); }
+  #home-ai .home-primary:disabled { opacity: .52; }
+  #home-ai .home-chat { display: grid; grid-template-columns: minmax(170px, 218px) minmax(0, 1fr); min-height: 488px; }
+  #home-ai .home-nav {
+    display: flex; flex-direction: column; gap: 22px; padding: 21px 16px 16px;
+    background: var(--home-sidebar); border-right: 1px solid var(--home-border);
+  }
+  #home-ai .home-brand { display: flex; align-items: center; gap: 9px; font-size: 16px; font-weight: 720; letter-spacing: -.025em; }
+  #home-ai .home-mark {
+    display: grid; place-items: center; flex: 0 0 auto; width: 30px; height: 30px;
+    border-radius: 9px; background: var(--home-accent); color: var(--home-on-accent);
+  }
+  #home-ai .home-mark svg { width: 16px; height: 16px; }
+  #home-ai .home-new { display: inline-flex; justify-content: center; align-items: center; gap: 7px; font-weight: 650; }
+  #home-ai .home-new svg { width: 16px; height: 16px; }
+  #home-ai .home-caption { color: var(--home-muted); font-size: 12px; }
+  #home-ai .home-history { display: grid; gap: 4px; margin-top: 6px; }
+  #home-ai .home-history button { background: transparent; border-color: transparent; text-align: left; overflow-wrap: anywhere; }
+  #home-ai .home-history button:hover, #home-ai .home-history button[aria-current="true"] { background: var(--home-soft); }
+  #home-ai .home-account {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 6px; padding-top: 11px; border-top: 1px solid var(--home-border); margin-top: auto;
+  }
+  #home-ai .home-account button { background: transparent; border-color: transparent; padding-inline: 4px; font-size: 12px; }
+  #home-ai .home-status { display: inline-flex; align-items: center; gap: 6px; color: var(--home-muted); font-size: 12px; white-space: nowrap; }
+  #home-ai .home-status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--home-accent); }
+  #home-ai .home-main { display: flex; min-width: 0; flex-direction: column; }
+  #home-ai .home-top {
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px;
+    min-height: 64px; padding: 12px clamp(15px, 3vw, 29px); border-bottom: 1px solid var(--home-border);
+  }
+  #home-ai .home-top h2 { font-size: 15px; font-weight: 690; overflow-wrap: anywhere; }
+  #home-ai .home-picker { display: flex; align-items: center; gap: 6px; }
+  #home-ai .home-flow {
+    display: flex; flex: 1; flex-direction: column; gap: 23px; width: 100%; max-width: 650px;
+    padding: 27px clamp(15px, 4vw, 34px) 22px; margin: 0 auto;
+  }
+  #home-ai .home-messages { display: flex; flex: 1; flex-direction: column; align-items: flex-start; gap: 19px; }
+  #home-ai .home-message { max-width: 100%; overflow-wrap: anywhere; white-space: pre-wrap; }
+  #home-ai .home-message[data-role="user"] {
+    align-self: flex-end; max-width: 88%; padding: 11px 14px; background: var(--home-soft); border-radius: 14px 14px 4px 14px;
+  }
+  #home-ai .home-author { display: block; color: var(--home-accent); font-size: 12px; font-weight: 700; margin-bottom: 5px; }
+  #home-ai .home-empty { margin: auto 0; align-self: center; text-align: center; font-size: 21px; font-weight: 680; letter-spacing: -.035em; }
+  #home-ai .home-compose { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+  #home-ai input {
+    min-width: 0; width: 100%; min-height: 41px; padding: 9px 11px; border: 1px solid var(--home-border);
+    border-radius: 8px; background: var(--home-canvas);
+  }
+  #home-ai input::placeholder { color: var(--home-muted); }
+  #home-ai .home-signin { display: grid; place-items: center; padding: 26px 16px; min-height: 488px; }
+  #home-ai .home-signin form { width: min(100%, 335px); display: grid; gap: 14px; }
+  #home-ai .home-signin h2 { font-size: 24px; letter-spacing: -.035em; }
+  #home-ai .home-signin label { display: grid; gap: 5px; }
+  @media (max-width: 550px) {
+    #home-ai .home-chat { grid-template-columns: minmax(0, 1fr); }
+    #home-ai .home-nav { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; padding: 12px; border-right: 0; }
+    #home-ai .home-history-block { grid-column: 1 / -1; }
+    #home-ai .home-history { display: flex; flex-wrap: wrap; }
+    #home-ai .home-history button { font-size: 12px; padding-block: 4px; min-height: 30px; }
+    #home-ai .home-history-block > .home-caption { display: none; }
+    #home-ai .home-account { grid-column: 1 / -1; padding-top: 3px; }
+    #home-ai .home-top { padding-block: 9px; }
+    #home-ai .home-flow { padding-top: 18px; }
+  }
+  @media (pointer: coarse) {
+    #home-ai button, #home-ai select, #home-ai .home-history button { min-height: 44px; }
+    #home-ai input { font-size: 16px; }
+  }
+
+  body { margin: 0; color-scheme: light dark; background: light-dark(#edf0ea, #101411); }
+  #home-ai { max-width: 1180px; margin: clamp(0px, 2.5vw, 30px) auto; }
+  #home-ai .home-chat { min-height: min(760px, calc(100dvh - 60px)); }
+  #home-ai h1 { margin: 0; }
+  #home-ai .home-top h1 { font-size: 15px; font-weight: 690; overflow-wrap: anywhere; }
+  #home-ai .home-signin h1 { font-size: 24px; letter-spacing: -.035em; }
+  #home-ai .home-status[data-online="false"]::before { background: light-dark(#886b33, #c4a971); }
+  #home-ai .home-error { color: light-dark(#8d3030, #ffb7b0); padding-bottom: 7px; }
+  #home-ai textarea {
+    min-width: 0; width: 100%; min-height: 44px; padding: 9px 11px; border: 1px solid var(--home-border);
+    border-radius: 8px; background: var(--home-canvas); color: var(--home-text); font: inherit; resize: vertical;
+  }
+  #home-ai textarea::placeholder { color: var(--home-muted); }
+  #home-ai .home-compose { align-items: end; }
+  #home-ai .home-compose button { min-height: 44px; }
+  @media (max-width: 550px) {
+    #home-ai { margin: 0; border-radius: 0; }
+    #home-ai .home-chat { min-height: 100dvh; }
+  }
+  @media (pointer: coarse) {
+    #home-ai textarea { font-size: 16px; }
+  }

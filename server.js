@@ -1,0 +1,263 @@
+import http from "node:http";
+import { randomBytes, scrypt, timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+const derive = promisify(scrypt);
+const models = [
+  { id: "qwen4:35b-a3b-q4_K_M", label: "Qwen4 35B" },
+  { id: "qwen3.8:27b", label: "Qwen3.8 27B" },
+];
+const sessionDuration = 12 * 60 * 60 * 1000;
+const jobDuration = 4 * 60 * 1000;
+const onlineDuration = 16_000;
+const identifier = () => randomBytes(24).toString("base64url");
+const files = new Map([
+  ["/", ["text/html; charset=utf-8", "index.html"]],
+  ["/app.js", ["text/javascript; charset=utf-8", "app.js"]],
+  ["/app.css", ["text/css; charset=utf-8", "app.css"]],
+].map(([path, [type, file]]) => [
+  path, [type, readFileSync(new URL(`./public/${file}`, import.meta.url))],
+]));
+
+class RequestError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function json(res, status, body) {
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+  res.end(JSON.stringify(body));
+}
+
+async function readJson(req) {
+  if (req.headers["content-type"]?.split(";")[0].trim() !== "application/json") {
+    throw new RequestError(415, "Send JSON to this endpoint.");
+  }
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of req) {
+    bytes += chunk.length;
+    if (bytes > 128_000) throw new RequestError(413, "This conversation is too large.");
+    chunks.push(chunk);
+  }
+  try {
+    const data = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error();
+    return data;
+  } catch {
+    throw new RequestError(400, "Invalid request.");
+  }
+}
+
+function checkOrigin(req) {
+  if (req.headers["sec-fetch-site"] === "cross-site") {
+    throw new RequestError(403, "Open Home AI directly to sign in or chat.");
+  }
+  if (req.headers.origin) {
+    const origin = URL.parse(req.headers.origin);
+    if (!origin || origin.host !== req.headers.host) {
+      throw new RequestError(403, "Open Home AI directly to sign in or chat.");
+    }
+  }
+}
+
+function messagesFrom(body) {
+  if (!models.some(({ id }) => id === body.model)) {
+    throw new RequestError(400, "Choose one of the available models.");
+  }
+  if (!Array.isArray(body.messages) || body.messages.length < 1 || body.messages.length > 17) {
+    throw new RequestError(400, "Send a message to start the chat.");
+  }
+  return body.messages.map((message, index, all) => {
+    const role = index % 2 === 0 ? "user" : "assistant";
+    if (message?.role !== role || typeof message.content !== "string" ||
+        !message.content.trim() || message.content.length > 8_000 ||
+        (index === all.length - 1 && role !== "user")) {
+      throw new RequestError(400, "Send a valid conversation ending with your message.");
+    }
+    return { role, content: message.content };
+  });
+}
+
+export function createServer({
+  passwordHash = process.env.APP_PASSWORD_HASH,
+  bridgeToken = process.env.BRIDGE_TOKEN,
+  secure = process.env.NODE_ENV === "production",
+} = {}) {
+  if (!/^[0-9a-f]{32}:[0-9a-f]{128}$/.test(passwordHash ?? "") ||
+      !/^[A-Za-z0-9_-]{43,128}$/.test(bridgeToken ?? "")) {
+    throw new Error("Set a valid APP_PASSWORD_HASH and BRIDGE_TOKEN before starting Home AI.");
+  }
+  const [salt, hash] = passwordHash.split(":").map((value) => Buffer.from(value, "hex"));
+  const expectedBridge = Buffer.from(`Bearer ${bridgeToken}`);
+  const cookieName = secure ? "__Host-home-ai" : "home-ai";
+  const sessions = new Map();
+  const jobs = new Map();
+  const failures = new Map();
+  let loginChecks = 0;
+  let bridgeSeen = 0;
+  let currentJob = null;
+
+  function cookie(value, age) {
+    return `${cookieName}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${secure ? "; Secure" : ""}`;
+  }
+
+  function sessionId(req) {
+    return req.headers.cookie?.split(";").map((part) => part.trim())
+      .find((part) => part.startsWith(`${cookieName}=`))?.slice(cookieName.length + 1);
+  }
+
+  function online(now) {
+    return now - bridgeSeen < onlineDuration || currentJob?.state === "running";
+  }
+
+  function expire(now) {
+    for (const [id, expires] of sessions) if (now >= expires) sessions.delete(id);
+    for (const [ip, attempt] of failures) if (now >= attempt.expires) failures.delete(ip);
+    if (currentJob && now >= currentJob.expires) {
+      currentJob.state = "error";
+      currentJob.error = "The home PC stopped responding. Try again when it is online.";
+      currentJob = null;
+    }
+    for (const [id, job] of jobs) if (now - job.expires > 60_000) jobs.delete(id);
+  }
+
+  async function login(req, res, now) {
+    const address = req.headers["x-forwarded-for"]?.split(",").at(-1).trim() ?? req.socket.remoteAddress;
+    const attempt = failures.get(address);
+    if ((attempt?.count ?? 0) >= 10 || loginChecks >= 4) {
+      throw new RequestError(429, "Too many sign-in attempts. Try again shortly.");
+    }
+    const { password } = await readJson(req);
+    if (typeof password !== "string" || !password.length || password.length > 256) {
+      throw new RequestError(400, "Enter your access key.");
+    }
+    if (loginChecks >= 4) throw new RequestError(429, "Try signing in again shortly.");
+    loginChecks++;
+    let valid;
+    try {
+      valid = timingSafeEqual(await derive(password, salt, hash.length), hash);
+    } finally {
+      loginChecks--;
+    }
+    if (!valid) {
+      if (failures.size >= 1000 && !failures.has(address)) failures.delete(failures.keys().next().value);
+      failures.set(address, { count: (failures.get(address)?.count ?? 0) + 1, expires: now + 300_000 });
+      throw new RequestError(401, "That access key did not match.");
+    }
+    failures.delete(address);
+    sessions.delete(sessionId(req));
+    if (sessions.size >= 32) sessions.delete(sessions.keys().next().value);
+    const id = identifier();
+    sessions.set(id, now + sessionDuration);
+    res.setHeader("Set-Cookie", cookie(id, sessionDuration / 1000));
+    json(res, 200, { signedIn: true });
+  }
+
+  async function bridge(req, res, path, now) {
+    const credential = Buffer.from(req.headers.authorization ?? "");
+    if (credential.length !== expectedBridge.length || !timingSafeEqual(credential, expectedBridge)) {
+      throw new RequestError(401, "Bridge authorization required.");
+    }
+    if (req.method !== "POST") throw new RequestError(405, "Use POST.");
+    if (path === "/bridge/poll") {
+      const { worker } = await readJson(req);
+      if (typeof worker !== "string" || !/^[a-zA-Z0-9_-]{16,64}$/.test(worker)) {
+        throw new RequestError(400, "Invalid bridge identity.");
+      }
+      bridgeSeen = now;
+      if (!currentJob || (currentJob.worker && currentJob.worker !== worker)) {
+        return json(res, 200, { job: null });
+      }
+      const job = currentJob;
+      job.worker = worker;
+      job.state = "running";
+      return json(res, 200, { job: { id: job.id, model: job.model, messages: job.messages } });
+    }
+    if (path === "/bridge/result") {
+      const { id, worker, reply, error } = await readJson(req);
+      const job = jobs.get(id);
+      if (!job || job.worker !== worker) throw new RequestError(404, "This request has expired.");
+      bridgeSeen = now;
+      if (job.state === "complete" || job.state === "error") return json(res, 200, { received: true });
+      if (typeof reply !== "string" && error !== true) throw new RequestError(400, "No answer was provided.");
+      if (error === true || !reply.trim()) {
+        job.error = "Ollama could not answer on the home PC. Check that Ollama is running and try again.";
+        job.state = "error";
+      } else {
+        job.reply = reply.trim().slice(0, 8_000);
+        job.state = "complete";
+      }
+      delete job.messages;
+      currentJob = null;
+      return json(res, 200, { received: true });
+    }
+    throw new RequestError(404, "Unknown bridge route.");
+  }
+
+  return http.createServer({ requestTimeout: 20_000, headersTimeout: 12_000 }, async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    if (secure) res.setHeader("Strict-Transport-Security", "max-age=31536000");
+    try {
+      const now = Date.now();
+      expire(now);
+      const path = req.url.split("?")[0];
+      const method = req.method;
+      if (method === "GET" && path === "/health") return json(res, 200, { ok: true });
+      if (method === "GET" && files.has(path)) {
+        const [type, body] = files.get(path);
+        res.writeHead(200, { "Content-Type": type });
+        return res.end(body);
+      }
+      if (path.startsWith("/bridge/")) return await bridge(req, res, path, now);
+      if (method === "POST") checkOrigin(req);
+      if (method === "POST" && path === "/api/login") return await login(req, res, now);
+      const owner = sessionId(req);
+      const signedIn = sessions.has(owner);
+      if (method === "GET" && path === "/api/session") {
+        return json(res, 200, signedIn ? { signedIn, online: online(now), models } : { signedIn });
+      }
+      if (!signedIn) throw new RequestError(401, "Sign in to Home AI.");
+      if (method === "POST" && path === "/api/logout") {
+        sessions.delete(owner);
+        res.setHeader("Set-Cookie", cookie("", 0));
+        return json(res, 200, { signedIn: false });
+      }
+      if (method === "GET" && path === "/api/status") return json(res, 200, { online: online(now) });
+      if (method === "POST" && path === "/api/chat") {
+        const body = await readJson(req);
+        const messages = messagesFrom(body);
+        if (!online(Date.now())) throw new RequestError(503, "The home PC is offline. Start the Home AI bridge on that PC.");
+        if (currentJob) throw new RequestError(409, "The home PC is already answering a message. Try again shortly.");
+        if (jobs.size >= 32) throw new RequestError(429, "Too many recent messages. Try again shortly.");
+        const id = identifier();
+        currentJob = { id, owner, model: body.model, messages, state: "queued", expires: Date.now() + jobDuration };
+        jobs.set(id, currentJob);
+        return json(res, 202, { id });
+      }
+      if (method === "GET" && path.startsWith("/api/chat/")) {
+        const job = jobs.get(path.slice("/api/chat/".length));
+        if (!job || job.owner !== owner) throw new RequestError(404, "This request has expired.");
+        return json(res, 200, { state: job.state, reply: job.reply, error: job.error });
+      }
+      throw new RequestError(404, "Page not found.");
+    } catch (error) {
+      if (res.writableEnded || res.destroyed) return;
+      const status = error instanceof RequestError ? error.status : 500;
+      if (status === 500) console.error("Home AI request failed:", error.name);
+      json(res, status, { error: status === 500 ? "Home AI could not process the request." : error.message });
+    }
+  });
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  const port = Number(process.env.PORT ?? 8080);
+  createServer().listen(port, "0.0.0.0", () => console.log(`Home AI is listening on port ${port}.`));
+}

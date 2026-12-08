@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Home AI</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" type="module"></script>
+</head>
+<body>
+  <div id="home-ai" aria-label="Home AI">
+    <main class="home-signin" data-screen="signin">
+      <form data-login>
+        <div class="home-brand">
+          <span class="home-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/><path d="M9 21v-7h6v7"/></svg>
+          </span>
+          Home AI
+        </div>
+        <h1>Sign in</h1>
+        <label>Access key<input name="password" type="password" maxlength="256" autocomplete="current-password" required disabled></label>
+        <p class="home-error" data-login-error role="alert" hidden></p>
+        <button class="home-primary" type="submit" disabled>Sign in</button>
+      </form>
+    </main>
+
+    <div class="home-chat" data-screen="chat" hidden>
+      <aside class="home-nav" aria-label="Chat navigation">
+        <div class="home-brand">
+          <span class="home-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/><path d="M9 21v-7h6v7"/></svg>
+          </span>
+          Home AI
+        </div>
+        <button class="home-primary home-new" type="button" data-new>＋ New chat</button>
+        <div class="home-history-block" data-history-block hidden>
+          <p class="home-caption">Recent chats</p>
+          <div class="home-history" data-history></div>
+        </div>
+        <div class="home-account">
+          <span class="home-status" data-status data-online="false" role="status">Checking home PC</span>
+          <button type="button" data-logout>Sign out</button>
+        </div>
+      </aside>
+      <main class="home-main" aria-labelledby="home-chat-title">
+        <header class="home-top">
+          <h1 id="home-chat-title">New chat</h1>
+          <label class="home-picker"><span class="home-caption">Model</span><select data-model></select></label>
+        </header>
+        <div class="home-flow">
+          <div class="home-messages" data-messages role="log" aria-label="Conversation"></div>
+          <div>
+            <p class="home-error" data-chat-error role="alert" hidden></p>
+            <form class="home-compose" data-compose>
+              <textarea data-prompt rows="1" aria-label="Message" placeholder="Message your AI" maxlength="3000" required></textarea>
+              <button class="home-primary" type="submit" data-send disabled>Send</button>
+            </form>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+</body>
+</html>

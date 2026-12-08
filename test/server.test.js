@@ -1,0 +1,71 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { scryptSync } from "node:crypto";
+import { test } from "node:test";
+import { createServer } from "../server.js";
+
+const accessKey = "test-password";
+const salt = Buffer.alloc(16, 3);
+const passwordHash = `${salt.toString("hex")}:${scryptSync(accessKey, salt, 64).toString("hex")}`;
+const bridgeToken = "x".repeat(43);
+const bridgeHeaders = { authorization: `Bearer ${bridgeToken}` };
+const model = "qwen3.8:27b";
+const worker = "test_bridge_123456789";
+const prompt = { model, messages: [{ role: "user", content: "Kia ora" }] };
+
+async function start(t) {
+  const server = createServer({ passwordHash, bridgeToken, secure: false });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  return async (path, data, extraHeaders = {}) => {
+    const response = await fetch(`${origin}${path}`, data === undefined
+      ? { headers: extraHeaders }
+      : { method: "POST", headers: { "content-type": "application/json", ...extraHeaders }, body: JSON.stringify(data) });
+    return { status: response.status, data: await response.json(), headers: response.headers };
+  };
+}
+
+async function logIn(request) {
+  const res = await request("/api/login", { password: accessKey });
+  assert.equal(res.status, 200);
+  const token = res.headers.get("set-cookie");
+  assert.match(token, /HttpOnly; SameSite=Strict/);
+  return { cookie: token.split(";")[0] };
+}
+
+test("credentials, model validation, and origin checks protect the home PC", async (t) => {
+  assert.throws(() => createServer({ passwordHash }), /BRIDGE_TOKEN/);
+  const request = await start(t);
+  assert.equal((await request("/api/chat", prompt)).status, 401);
+  assert.equal((await request("/bridge/poll", { worker })).status, 401);
+  assert.equal((await request("/api/login", { password: "wrong" })).status, 401);
+  assert.equal((await request("/api/login", { password: accessKey }, { origin: "https://other.example" })).status, 403);
+  const auth = await logIn(request);
+  assert.equal((await request("/api/chat", { ...prompt, model: "anything:cloud" }, auth)).status, 400);
+  assert.equal((await request("/api/chat", prompt, auth)).status, 503);
+  await request("/api/logout", {}, auth);
+  assert.equal((await request("/api/status", undefined, auth)).status, 401);
+});
+
+test("the authorized bridge claims one chat and returns a reply only to its session", async (t) => {
+  const request = await start(t);
+  const auth = await logIn(request);
+  const otherSession = await logIn(request);
+  assert.deepEqual((await request("/bridge/poll", { worker }, bridgeHeaders)).data, { job: null });
+  assert.equal((await request("/api/status", undefined, auth)).data.online, true);
+
+  const job = await request("/api/chat", prompt, auth);
+  assert.equal(job.status, 202);
+  const { id } = job.data;
+  assert.equal((await request("/api/chat", prompt, auth)).status, 409);
+  assert.deepEqual((await request("/bridge/poll", { worker }, bridgeHeaders)).data.job, { id, ...prompt });
+  assert.deepEqual((await request("/bridge/poll", { worker: "other_bridge_123456789" }, bridgeHeaders)).data, { job: null });
+  assert.equal((await request(`/api/chat/${id}`, undefined, otherSession)).status, 404);
+
+  const result = { id, worker, reply: "Kia ora!" };
+  assert.equal((await request("/bridge/result", result, bridgeHeaders)).status, 200);
+  assert.equal((await request("/bridge/result", result, bridgeHeaders)).status, 200);
+  assert.deepEqual((await request(`/api/chat/${id}`, undefined, auth)).data, { state: "complete", reply: "Kia ora!" });
+});
