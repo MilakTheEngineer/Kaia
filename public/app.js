@@ -2,6 +2,7 @@ const root = document.querySelector("#home-ai");
 const chatScreen = root.querySelector('[data-screen="chat"]');
 const signInScreen = root.querySelector('[data-screen="signin"]');
 const signIn = root.querySelector("[data-login]");
+const email = signIn.elements.email;
 const password = signIn.elements.password;
 const loginButton = signIn.querySelector("button");
 const loginError = root.querySelector("[data-login-error]");
@@ -16,6 +17,14 @@ const compose = root.querySelector("[data-compose]");
 const send = root.querySelector("[data-send]");
 const status = root.querySelector("[data-status]");
 const historyKey = "home-ai-chats";
+const passwordScreen = root.querySelector('[data-screen="password"]');
+const passwordForm = root.querySelector("[data-password-form]");
+const passwordError = root.querySelector("[data-password-error]");
+const passwordRequired = root.querySelector("[data-password-required]");
+const changeButton = root.querySelector("[data-account-open]");
+const accountBack = root.querySelector("[data-account-back]");
+const accountStatus = root.querySelector("[data-account-status]");
+let emailLogin = false;
 
 const blank = () => ({ title: "New chat", messages: [] });
 let chats = [];
@@ -57,28 +66,83 @@ function getHistory() {
   }
 }
 
-function showSignIn() {
+function showSignIn(session) {
+  if (session) emailLogin = session.emailLogin === true;
   clearInterval(statusTimer);
   chatScreen.hidden = true;
+  passwordScreen.hidden = true;
+  passwordForm.reset();
   signInScreen.hidden = false;
   chats = [];
   active = blank();
   pending = null;
+  email.closest("label").hidden = !emailLogin;
+  email.disabled = !emailLogin;
+  email.required = emailLogin;
+  root.querySelector("[data-password-label]").textContent = emailLogin ? "Password" : "Access key";
   password.disabled = false;
   loginButton.disabled = false;
 }
 
 function showChat(session) {
+  emailLogin = session.emailLogin === true;
+  if (session.mustChangePassword) return showPassword(true);
+  changeButton.hidden = !emailLogin;
   model.replaceChildren(...session.models.map(({ label, id }) => new Option(label, id)));
   chats = getHistory();
   active = chats[0] ?? blank();
   signInScreen.hidden = true;
+  passwordScreen.hidden = true;
   chatScreen.hidden = false;
   renderStatus(session.online);
   renderChat();
   clearInterval(statusTimer);
   statusTimer = setInterval(updateStatus, 6000);
 }
+
+function showPassword(required) {
+  passwordForm.reset();
+  alertAt(passwordError);
+  alertAt(accountStatus);
+  passwordRequired.hidden = !required;
+  accountBack.hidden = required;
+  passwordForm.querySelector("[data-logout]").hidden = !required;
+  signInScreen.hidden = true;
+  chatScreen.hidden = true;
+  passwordScreen.hidden = false;
+  passwordForm.elements.currentPassword.focus();
+}
+
+changeButton.addEventListener("click", () => showPassword(false));
+accountBack.addEventListener("click", () => {
+  passwordForm.reset();
+  passwordScreen.hidden = true;
+  chatScreen.hidden = false;
+  changeButton.focus();
+});
+passwordForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const { currentPassword, newPassword, confirmation } = passwordForm.elements;
+  const submit = passwordForm.querySelector('[type="submit"]');
+  alertAt(passwordError);
+  if (newPassword.value !== confirmation.value) return alertAt(passwordError, "The new passwords do not match.");
+  submit.disabled = true;
+  try {
+    await request("/api/account/password", { currentPassword: currentPassword.value, newPassword: newPassword.value });
+    passwordForm.reset();
+    if (!passwordRequired.hidden) showChat(await request("/api/session"));
+    else {
+      passwordScreen.hidden = true;
+      chatScreen.hidden = false;
+    }
+    alertAt(accountStatus, "Password updated.");
+    changeButton.focus();
+  } catch (error) {
+    alertAt(passwordScreen.hidden ? loginError : passwordError, error.message);
+  } finally {
+    submit.disabled = false;
+  }
+});
 
 function renderStatus(online) {
   status.dataset.online = String(online);
@@ -147,10 +211,10 @@ signIn.addEventListener("submit", async (event) => {
   alertAt(loginError);
   loginButton.disabled = true;
   try {
-    await request("/api/login", { password: password.value });
+    await request("/api/login", { email: email.value, password: password.value });
     password.value = "";
     showChat(await request("/api/session"));
-    prompt.focus();
+    if (!chatScreen.hidden) prompt.focus();
   } catch (error) {
     alertAt(loginError, error.message);
   } finally {
@@ -158,7 +222,7 @@ signIn.addEventListener("submit", async (event) => {
   }
 });
 
-root.querySelector("[data-logout]").addEventListener("click", async () => {
+for (const logout of root.querySelectorAll("[data-logout]")) logout.addEventListener("click", async () => {
   try {
     await request("/api/logout", {});
     try { sessionStorage.removeItem(historyKey); } catch {}
@@ -168,7 +232,7 @@ root.querySelector("[data-logout]").addEventListener("click", async () => {
     showSignIn();
     password.focus();
   } catch (error) {
-    alertAt(chatError, error.message);
+    alertAt(passwordScreen.hidden ? chatError : passwordError, error.message);
   }
 });
 
@@ -235,7 +299,7 @@ compose.addEventListener("submit", async (event) => {
 try {
   const session = await request("/api/session");
   if (session.signedIn) showChat(session);
-  else showSignIn();
+  else showSignIn(session);
 } catch {
   showSignIn();
   alertAt(loginError, "Kaia could not connect. Try refreshing the page.");

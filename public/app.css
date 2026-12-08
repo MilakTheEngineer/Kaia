@@ -105,6 +105,7 @@
   #home-ai h1 { margin: 0; }
   #home-ai .home-top h1 { font-size: 15px; font-weight: 690; overflow-wrap: anywhere; }
   #home-ai .home-signin h1 { font-size: 24px; letter-spacing: -.035em; }
+  #home-ai [data-account-status] { padding: 10px clamp(15px, 3vw, 29px); color: var(--home-accent); }
   #home-ai .home-status[data-online="false"]::before { background: light-dark(#886b33, #c4a971); }
   #home-ai .home-error { color: light-dark(#8d3030, #ffb7b0); padding-bottom: 7px; }
   #home-ai textarea {
