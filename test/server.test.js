@@ -64,8 +64,26 @@ test("the authorized bridge claims one chat and returns a reply only to its sess
   assert.deepEqual((await request("/bridge/poll", { worker: "other_bridge_123456789" }, bridgeHeaders)).data, { job: null });
   assert.equal((await request(`/api/chat/${id}`, undefined, otherSession)).status, 404);
 
+  const snapshot = { id, worker, sequence: 2, text: "Kia ora" };
+  assert.equal((await request("/bridge/partial", snapshot, bridgeHeaders)).status, 200);
+  assert.equal((await request("/bridge/partial", { ...snapshot, sequence: 1, text: "Kia" }, bridgeHeaders)).status, 200);
+  assert.equal((await request("/bridge/partial", { ...snapshot, worker: "other_bridge_123456789" }, bridgeHeaders)).status, 404);
+  assert.deepEqual((await request(`/api/chat/${id}`, undefined, auth)).data, { state: "running", partial: "Kia ora" });
+
   const result = { id, worker, reply: "Kia ora!" };
   assert.equal((await request("/bridge/result", result, bridgeHeaders)).status, 200);
   assert.equal((await request("/bridge/result", result, bridgeHeaders)).status, 200);
   assert.deepEqual((await request(`/api/chat/${id}`, undefined, auth)).data, { state: "complete", reply: "Kia ora!" });
+});
+
+test("the existing bridge can finish a reply without snapshots", async (t) => {
+  const request = await start(t);
+  const auth = await logIn(request);
+  await request("/bridge/poll", { worker }, bridgeHeaders);
+  const { data: { id } } = await request("/api/chat", prompt, auth);
+  await request("/bridge/poll", { worker }, bridgeHeaders);
+  await request("/bridge/result", { id, worker, reply: "Hello from the existing bridge." }, bridgeHeaders);
+  assert.deepEqual((await request(`/api/chat/${id}`, undefined, auth)).data, {
+    state: "complete", reply: "Hello from the existing bridge.",
+  });
 });

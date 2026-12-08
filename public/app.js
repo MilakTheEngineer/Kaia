@@ -21,7 +21,86 @@ const blank = () => ({ title: "New chat", messages: [] });
 let chats = [];
 let active = blank();
 let pending = null;
+let liveReply;
 let statusTimer;
+let buildTimer;
+let currentBuild;
+const buildButton = root.querySelector("[data-build-toggle]");
+const buildPanel = root.querySelector("[data-build-panel]");
+const chatPanel = compose.closest(".home-flow");
+const buildForm = root.querySelector("[data-build-form]");
+const buildState = root.querySelector("[data-build-state]");
+const buildError = root.querySelector("[data-build-error]");
+const buildFiles = root.querySelector("[data-build-files]");
+const buildPublish = root.querySelector("[data-build-publish]");
+const buildDiscard = root.querySelector("[data-build-discard]");
+const buildLink = root.querySelector("[data-build-link]");
+
+async function refreshBuild() {
+  const state = await request("/api/build");
+  buildButton.hidden = !state.enabled;
+  if (buildPanel.hidden) return;
+  const job = state.job;
+  const fingerprint = JSON.stringify([job?.id, job?.state, state.canPublish]);
+  if (fingerprint === buildPanel.dataset.fingerprint) return;
+  buildPanel.dataset.fingerprint = fingerprint;
+  currentBuild = job?.id;
+  buildForm.hidden = ["queued", "running", "review"].includes(job?.state);
+  buildState.textContent = ({
+    queued: "Waiting for the coding worker…", running: "Kaia is drafting the change…",
+    review: "Patch ready for review. GitHub CI runs after you open the draft.",
+    published: "Draft pull request opened.", error: job?.error,
+  })[job?.state] ?? "";
+  buildFiles.replaceChildren();
+  for (const { path, content } of job?.changes ?? []) {
+    const detail = document.createElement("details");
+    const heading = document.createElement("summary");
+    heading.textContent = path;
+    const code = document.createElement("pre");
+    code.textContent = content;
+    detail.append(heading, code);
+    buildFiles.append(detail);
+  }
+  buildPublish.hidden = job?.state !== "review" || !state.canPublish;
+  buildDiscard.hidden = !["queued", "running", "review"].includes(job?.state);
+  buildLink.hidden = !job?.url || !job.url.startsWith("https://github.com/MilakTheEngineer/Kaia/pull/");
+  if (!buildLink.hidden) buildLink.href = job.url;
+}
+
+function closeBuild() {
+  clearInterval(buildTimer);
+  buildPanel.hidden = true;
+  chatPanel.hidden = false;
+  buildButton.textContent = "Build";
+}
+
+async function buildAction(path, body) {
+  alertAt(buildError);
+  try {
+    await request(path, body);
+    await refreshBuild();
+    return true;
+  } catch (error) {
+    alertAt(buildError, error.message);
+    return false;
+  }
+}
+
+buildButton.addEventListener("click", async () => {
+  if (!buildPanel.hidden) return closeBuild();
+  buildPanel.hidden = false;
+  chatPanel.hidden = true;
+  buildButton.textContent = "Chat";
+  const refresh = () => refreshBuild().catch((error) => alertAt(buildError, error.message));
+  await refresh();
+  if (!buildPanel.hidden) buildTimer = setInterval(refresh, 2500);
+});
+buildForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (await buildAction("/api/build", { task: buildForm.elements.task.value })) buildForm.reset();
+});
+buildPublish.addEventListener("click", () => buildAction("/api/build/publish", { id: currentBuild }));
+buildDiscard.addEventListener("click", () => buildAction("/api/build/discard", { id: currentBuild }));
 
 function alertAt(element, message = "") {
   element.textContent = message;
@@ -59,6 +138,8 @@ function getHistory() {
 
 function showSignIn() {
   clearInterval(statusTimer);
+  closeBuild();
+  buildButton.hidden = true;
   chatScreen.hidden = true;
   signInScreen.hidden = false;
   chats = [];
@@ -78,6 +159,7 @@ function showChat(session) {
   renderChat();
   clearInterval(statusTimer);
   statusTimer = setInterval(updateStatus, 6000);
+  refreshBuild().catch(() => {});
 }
 
 function renderStatus(online) {
@@ -112,6 +194,7 @@ function renderChat() {
     history.append(button);
   }
   transcript.replaceChildren();
+  liveReply = null;
   if (!active.messages.length && pending?.chat !== active) {
     const empty = document.createElement("p");
     empty.className = "home-empty";
@@ -121,7 +204,7 @@ function renderChat() {
   for (const item of active.messages) appendMessage(item);
   if (pending?.chat === active) {
     appendMessage({ role: "user", content: pending.content });
-    appendMessage({ role: "assistant", model: pending.label, content: "Waiting for your home PC…" });
+    liveReply = appendMessage({ role: "assistant", model: pending.label, content: pending.partial || "Waiting for your home PC…" });
   }
   send.disabled = Boolean(pending) || !prompt.value.trim();
 }
@@ -140,6 +223,7 @@ function appendMessage(message) {
   paragraph.textContent = message.content;
   element.append(paragraph);
   transcript.append(element);
+  return paragraph;
 }
 
 signIn.addEventListener("submit", async (event) => {
@@ -173,6 +257,7 @@ root.querySelector("[data-logout]").addEventListener("click", async () => {
 });
 
 root.querySelector("[data-new]").addEventListener("click", () => {
+  closeBuild();
   active = blank();
   prompt.value = "";
   alertAt(chatError);
@@ -188,12 +273,24 @@ prompt.addEventListener("keydown", (event) => {
   }
 });
 
-async function getAnswer(id) {
-  for (let index = 0; index < 133; index++) {
-    const result = await request(`/api/chat/${id}`);
+async function getAnswer(id, item) {
+  const deadline = Date.now() + 250_000;
+  while (Date.now() < deadline && pending === item) {
+    let result;
+    try {
+      result = await request(`/api/chat/${id}`);
+    } catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 1300));
+      continue;
+    }
     if (result.state === "complete") return result.reply;
     if (result.state === "error") throw new Error(result.error);
-    await new Promise((resolve) => setTimeout(resolve, 1900));
+    if (typeof result.partial === "string" && result.partial !== item.partial) {
+      item.partial = result.partial;
+      if (liveReply && active === item.chat) liveReply.textContent = result.partial;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 900));
   }
   throw new Error("The home PC took too long to respond. Try again shortly.");
 }
@@ -211,7 +308,7 @@ compose.addEventListener("submit", async (event) => {
   try {
     const messages = item.chat.messages.slice(-12).map(({ role, content }) => ({ role, content }));
     const { id } = await request("/api/chat", { model: modelId, messages: [...messages, { role: "user", content }] });
-    const reply = await getAnswer(id);
+    const reply = await getAnswer(id, item);
     if (pending !== item) return;
     if (!item.chat.messages.length) {
       item.chat.title = content.length > 30 ? content.slice(0, 29) + "…" : content;

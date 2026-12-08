@@ -1,0 +1,155 @@
+import { createSign, randomUUID, timingSafeEqual } from "node:crypto";
+import { dirname } from "node:path";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+
+const repo = "MilakTheEngineer/Kaia";
+const editable = ["public/index.html", "public/app.css", "public/app.js"];
+const ttl = 20 * 60_000;
+
+async function github(path, { token, method = "GET", data } = {}) {
+  const response = await fetch(`https://api.github.com/repos/${repo}${path}`, {
+    method, redirect: "error", signal: AbortSignal.timeout(12_000),
+    headers: { Accept: "application/vnd.github+json", "User-Agent": "Kaia",
+      ...(token && { Authorization: `Bearer ${token}` }) },
+    ...(data && { body: JSON.stringify(data) }),
+  });
+  if (!response.ok) return { status: response.status };
+  return { status: response.status, data: await response.json() };
+}
+
+async function installationToken({ appId, installationId, privateKey }) {
+  const now = Math.floor(Date.now() / 1000);
+  const encode = (obj) => Buffer.from(JSON.stringify(obj)).toString("base64url");
+  const signed = `${encode({ alg: "RS256", typ: "JWT" })}.${encode({ iss: appId, iat: now - 30, exp: now + 300 })}`;
+  const jwt = `${signed}.${createSign("RSA-SHA256").update(signed).sign(privateKey, "base64url")}`;
+  const response = await fetch(`https://api.github.com/app/installations/${installationId}/access_tokens`, {
+    method: "POST", redirect: "error", signal: AbortSignal.timeout(12_000),
+    headers: { Authorization: `Bearer ${jwt}`, "User-Agent": "Kaia", Accept: "application/vnd.github+json" },
+    body: JSON.stringify({ repositories: ["Kaia"], permissions: { contents: "write", pull_requests: "write" } }),
+  });
+  if (!response.ok) throw Error("GitHub rejected the Kaia App installation.");
+  return (await response.json()).token;
+}
+
+export function createBuilds({ token, file, githubApp, RequestError }) {
+  if (!token && !file) return null;
+  if (!/^[A-Za-z0-9_-]{43,128}$/.test(token ?? "") || !file) throw Error("Set both KAIA_BUILD_TOKEN and KAIA_BUILD_FILE.");
+  const expected = Buffer.from(`Bearer ${token}`);
+  let job;
+  try { job = JSON.parse(readFileSync(file, "utf8")); } catch (error) { if (error.code !== "ENOENT") throw error; }
+  mkdirSync(dirname(file), { recursive: true });
+  let creating = false;
+  let publishing = false;
+
+  function save(next) {
+    writeFileSync(`${file}.tmp`, JSON.stringify(next), { mode: 0o600 });
+    renameSync(`${file}.tmp`, file);
+    job = next;
+  }
+  function refresh() {
+    if (job && ["queued", "running"].includes(job.state) && Date.now() >= job.expires) {
+      save({ ...job, state: "error", error: "The coding worker timed out." });
+    }
+  }
+  async function publish() {
+    const token = await installationToken(githubApp);
+    const branch = `kaia/${job.id}`;
+    const branchPath = `/git/ref/heads/${branch}`;
+    const existing = await github(branchPath, { token });
+    if (existing.status !== 200 && existing.status !== 404) throw Error("GitHub could not check the feature branch.");
+    if (existing.status === 404) {
+      const tree = await github("/git/trees", { token, method: "POST", data: {
+        base_tree: job.tree, tree: job.changes.map(({ path, content }) => ({ path, content, type: "blob", mode: "100644" })),
+      } });
+      if (!tree.data?.sha) throw Error("GitHub could not create the patch tree.");
+      const commit = await github("/git/commits", { token, method: "POST", data: {
+        message: "Propose Kaia UI improvement", parents: [job.base], tree: tree.data.sha,
+      } });
+      if (!commit.data?.sha) throw Error("GitHub could not commit the patch.");
+      const ref = await github("/git/refs", { token, method: "POST", data: { ref: `refs/heads/${branch}`, sha: commit.data.sha } });
+      if (!ref.data?.ref) throw Error("GitHub could not create the feature branch.");
+    }
+    const query = new URLSearchParams({ state: "open", head: `MilakTheEngineer:${branch}`, base: "main" });
+    const prs = await github(`/pulls?${query}`, { token });
+    if (!Array.isArray(prs.data)) throw Error("GitHub could not look up the pull request.");
+    const pr = prs.data[0] ?? (await github("/pulls", { token, method: "POST", data: {
+      draft: true, title: "Kaia UI improvement", head: branch, base: "main",
+      body: "Proposed by Kaia. Review the patch and CI results before merging.",
+    } })).data;
+    if (!pr?.html_url) throw Error("GitHub could not open the draft pull request.");
+    return pr.html_url;
+  }
+  return {
+    async user(method, path, body) {
+      refresh();
+      if (method === "GET" && path === "/api/build") {
+        if (!job) return { enabled: true };
+        const { sources, worker, ...visible } = job;
+        return { enabled: true, canPublish: Boolean(githubApp), job: visible };
+      }
+      if (method !== "POST") throw new RequestError(404, "Unknown build route.");
+      if (path === "/api/build") {
+        if (creating || publishing || ["queued", "running", "review"].includes(job?.state)) {
+          throw new RequestError(409, "Finish or discard the current build first.");
+        }
+        const task = typeof body.task === "string" ? body.task.trim() : "";
+        if (!task || task.length > 1200) throw new RequestError(400, "Describe a UI change in 1–1200 characters.");
+        creating = true;
+        try {
+          const head = (await github("/commits/main")).data;
+          if (!head?.sha || !head.commit?.tree?.sha) throw Error("GitHub could not resolve main.");
+          const sources = await Promise.all(editable.map(async (path) => {
+            const entry = (await github(`/contents/${path}?ref=${head.sha}`)).data;
+            if (entry?.encoding !== "base64" || entry.size > 22_000) throw Error("A source file is unavailable or too large.");
+            return { path, content: Buffer.from(entry.content, "base64").toString("utf8") };
+          }));
+          save({ id: randomUUID(), task, state: "queued", expires: Date.now() + ttl, base: head.sha, tree: head.commit.tree.sha, sources });
+          return { id: job.id };
+        } finally { creating = false; }
+      }
+      if (creating || publishing) throw new RequestError(409, "Wait for the current operation.");
+      if (!job || body.id !== job.id) throw new RequestError(404, "Build not found.");
+      if (path === "/api/build/discard" && !["published","discarded"].includes(job.state)) {
+        save({ id: job.id, state: "discarded" });
+        return { discarded: true };
+      }
+      if (path === "/api/build/publish" && job.state === "review" && githubApp) {
+        publishing = true;
+        try {
+          const url = await publish();
+          const { sources, ...record } = job;
+          save({ ...record, state: "published", url });
+          return { url };
+        } finally { publishing = false; }
+      }
+      throw new RequestError(409, "This action is unavailable for the current build.");
+    },
+    async worker(req, path, readJson) {
+      const credential = Buffer.from(req.headers.authorization ?? "");
+      if (credential.length !== expected.length || !timingSafeEqual(credential, expected)) throw new RequestError(401, "Invalid build worker.");
+      if (req.method !== "POST") throw new RequestError(405, "Use POST.");
+      const body = await readJson(req);
+      if (typeof body.worker !== "string" || !/^[0-9a-f]{32}$/.test(body.worker)) throw new RequestError(400, "Invalid worker ID.");
+      refresh();
+      if (path === "/build-worker/poll") {
+        if (!job || (job.state !== "queued" && !(job.state === "running" && job.worker === body.worker))) return { job: null };
+        if (job.state === "queued") save({ ...job, worker: body.worker, state: "running" });
+        return { job: { id: job.id, task: job.task, sources: job.sources } };
+      }
+      if (path !== "/build-worker/result" || job?.id !== body.id || job.worker !== body.worker) throw new RequestError(404, "Build not found.");
+      if (["review", "error", "published"].includes(job.state)) return { received: true };
+      if (job.state !== "running") throw new RequestError(409, "Build is no longer running.");
+      if (body.error === true) {
+        save({ ...job, state: "error", error: "The worker could not produce a valid UI patch." });
+        return { received: true };
+      }
+      if (!Array.isArray(body.changes) || body.changes.length < 1 || body.changes.length > 3 ||
+          new Set(body.changes.map(x => x?.path)).size !== body.changes.length ||
+          body.changes.some(x => !editable.includes(x?.path) || typeof x.content !== "string" || !x.content.trim() || x.content.length > 22000)) {
+        throw new RequestError(400, "Invalid UI patch.");
+      }
+      save({ ...job, state: "review", changes: body.changes.map(({path,content})=>({path,content})) });
+      return { received: true };
+    },
+  };
+}

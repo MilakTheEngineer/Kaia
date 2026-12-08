@@ -3,6 +3,7 @@ import { randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { createBuilds } from "./builds.js";
 
 const derive = promisify(scrypt);
 const models = [
@@ -101,6 +102,9 @@ export function createServer({
   let loginChecks = 0;
   let bridgeSeen = 0;
   let currentJob = null;
+  const githubApp = process.env.KAIA_GITHUB_APP_ID && process.env.KAIA_GITHUB_INSTALLATION_ID && process.env.KAIA_GITHUB_PRIVATE_KEY
+    ? { appId: process.env.KAIA_GITHUB_APP_ID, installationId: process.env.KAIA_GITHUB_INSTALLATION_ID, privateKey: process.env.KAIA_GITHUB_PRIVATE_KEY } : null;
+  const builds = createBuilds({ token: process.env.KAIA_BUILD_TOKEN, file: process.env.KAIA_BUILD_FILE, githubApp, RequestError });
 
   function cookie(value, age) {
     return `${cookieName}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${secure ? "; Secure" : ""}`;
@@ -176,7 +180,23 @@ export function createServer({
       const job = currentJob;
       job.worker = worker;
       job.state = "running";
-      return json(res, 200, { job: { id: job.id, model: job.model, messages: job.messages } });
+      return json(res, 200, { job: { id: job.id, model: job.model, messages: job.messages }, partials: true });
+    }
+    if (path === "/bridge/partial") {
+      const { id, worker, sequence, text } = await readJson(req);
+      const job = jobs.get(id);
+      if (!job?.worker || job.worker !== worker || job.state !== "running") {
+        throw new RequestError(404, "This request has expired.");
+      }
+      if (!Number.isSafeInteger(sequence) || sequence < 1 || typeof text !== "string" || text.length > 8_000) {
+        throw new RequestError(400, "Invalid partial reply.");
+      }
+      bridgeSeen = now;
+      if (sequence > (job.partialSequence ?? 0)) {
+        job.partial = text;
+        job.partialSequence = sequence;
+      }
+      return json(res, 200, { received: true });
     }
     if (path === "/bridge/result") {
       const { id, worker, reply, error } = await readJson(req);
@@ -193,6 +213,7 @@ export function createServer({
         job.state = "complete";
       }
       delete job.messages;
+      delete job.partial;
       currentJob = null;
       return json(res, 200, { received: true });
     }
@@ -217,6 +238,7 @@ export function createServer({
         return res.end(body);
       }
       if (path.startsWith("/bridge/")) return await bridge(req, res, path, now);
+      if (builds && path.startsWith("/build-worker/")) return json(res, 200, await builds.worker(req, path, readJson));
       if (method === "POST") checkOrigin(req);
       if (method === "POST" && path === "/api/login") return await login(req, res, now);
       const owner = sessionId(req);
@@ -231,6 +253,10 @@ export function createServer({
         return json(res, 200, { signedIn: false });
       }
       if (method === "GET" && path === "/api/status") return json(res, 200, { online: online(now) });
+      if (method === "GET" && path === "/api/build" && !builds) return json(res, 200, { enabled: false });
+      if (builds && (path === "/api/build" || path.startsWith("/api/build/"))) {
+        return json(res, 200, await builds.user(method, path, method === "POST" ? await readJson(req) : {}));
+      }
       if (method === "POST" && path === "/api/chat") {
         const body = await readJson(req);
         const messages = messagesFrom(body);
@@ -245,7 +271,7 @@ export function createServer({
       if (method === "GET" && path.startsWith("/api/chat/")) {
         const job = jobs.get(path.slice("/api/chat/".length));
         if (!job || job.owner !== owner) throw new RequestError(404, "This request has expired.");
-        return json(res, 200, { state: job.state, reply: job.reply, error: job.error });
+        return json(res, 200, { state: job.state, reply: job.reply, error: job.error, partial: job.partial });
       }
       throw new RequestError(404, "Page not found.");
     } catch (error) {
