@@ -1,11 +1,15 @@
 import http from "node:http";
 import { randomBytes, scrypt, timingSafeEqual } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { createBuilds } from "./builds.js";
 
 const derive = promisify(scrypt);
+const hashFormat = /^[0-9a-f]{32}:[0-9a-f]{128}$/;
+const normalizeEmail = (value) => typeof value === "string" ? value.trim().toLowerCase() : "";
+const isPassword = (value) => typeof value === "string" && value.length > 0 && value.length <= 256;
 const models = [
   { id: "qwen4:35b-a3b-q4_K_M", label: "Qwen4 35B" },
   { id: "qwen3.8:27b", label: "Qwen3.8 27B" },
@@ -86,14 +90,35 @@ function messagesFrom(body) {
 
 export function createServer({
   passwordHash = process.env.APP_PASSWORD_HASH,
+  accountEmail = process.env.KAIA_ACCOUNT_EMAIL,
+  accountFile = process.env.KAIA_ACCOUNT_FILE,
+  initialHash = process.env.KAIA_ACCOUNT_INITIAL_HASH,
   bridgeToken = process.env.BRIDGE_TOKEN,
   secure = process.env.NODE_ENV === "production",
 } = {}) {
-  if (!/^[0-9a-f]{32}:[0-9a-f]{128}$/.test(passwordHash ?? "") ||
+  const email = normalizeEmail(accountEmail);
+  const emailLogin = Boolean(accountEmail || accountFile || initialHash);
+  if ((!emailLogin && !hashFormat.test(passwordHash ?? "")) ||
       !/^[A-Za-z0-9_-]{43,128}$/.test(bridgeToken ?? "")) {
     throw new Error("Set a valid APP_PASSWORD_HASH and BRIDGE_TOKEN before starting Kaia.");
   }
-  const [salt, hash] = passwordHash.split(":").map((value) => Buffer.from(value, "hex"));
+  let account = { hash: passwordHash, mustChangePassword: false };
+  if (emailLogin) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254 || !accountFile) {
+      throw new Error("Set a valid KAIA_ACCOUNT_EMAIL and KAIA_ACCOUNT_FILE.");
+    }
+    try {
+      account = JSON.parse(readFileSync(accountFile, "utf8"));
+      if (account?.email !== email || !hashFormat.test(account.hash ?? "") || account.mustChangePassword !== false) {
+        throw new Error("The saved Kaia account is invalid.");
+      }
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      if (!hashFormat.test(initialHash ?? "")) throw new Error("Set a valid KAIA_ACCOUNT_INITIAL_HASH for first sign-in.");
+      account = { email, hash: initialHash, mustChangePassword: true };
+    }
+    mkdirSync(dirname(accountFile), { recursive: true });
+  }
   const expectedBridge = Buffer.from(`Bearer ${bridgeToken}`);
   const cookieName = secure ? "__Host-home-ai" : "home-ai";
   const sessions = new Map();
@@ -115,6 +140,39 @@ export function createServer({
       .find((part) => part.startsWith(`${cookieName}=`))?.slice(cookieName.length + 1);
   }
 
+  function startSession(res, now) {
+    if (sessions.size >= 32) sessions.delete(sessions.keys().next().value);
+    const id = identifier();
+    sessions.set(id, now + (account.mustChangePassword ? 900_000 : sessionDuration));
+    res.setHeader("Set-Cookie", cookie(id, (sessions.get(id) - now) / 1000));
+    return id;
+  }
+
+  async function matchesPassword(candidate, savedHash) {
+    const [salt, hash] = savedHash.split(":").map((value) => Buffer.from(value, "hex"));
+    return timingSafeEqual(await derive(candidate, salt, hash.length), hash);
+  }
+
+  async function checkCredential(req, now, verify, failureStatus, failureMessage) {
+    const address = req.headers["x-forwarded-for"]?.split(",").at(-1).trim() ?? req.socket.remoteAddress;
+    if ((failures.get(address)?.count ?? 0) >= 10 || loginChecks >= 4) {
+      throw new RequestError(429, "Too many attempts. Try again shortly.");
+    }
+    loginChecks++;
+    let valid;
+    try {
+      valid = await verify();
+    } finally {
+      loginChecks--;
+    }
+    if (!valid) {
+      if (failures.size >= 1000 && !failures.has(address)) failures.delete(failures.keys().next().value);
+      failures.set(address, { count: (failures.get(address)?.count ?? 0) + 1, expires: now + 300_000 });
+      throw new RequestError(failureStatus, failureMessage);
+    }
+    failures.delete(address);
+  }
+
   function online(now) {
     return now - bridgeSeen < onlineDuration || currentJob?.state === "running";
   }
@@ -131,35 +189,44 @@ export function createServer({
   }
 
   async function login(req, res, now) {
-    const address = req.headers["x-forwarded-for"]?.split(",").at(-1).trim() ?? req.socket.remoteAddress;
-    const attempt = failures.get(address);
-    if ((attempt?.count ?? 0) >= 10 || loginChecks >= 4) {
-      throw new RequestError(429, "Too many sign-in attempts. Try again shortly.");
+    const { email: enteredEmail, password } = await readJson(req);
+    if (!isPassword(password) || (emailLogin && !normalizeEmail(enteredEmail))) {
+      throw new RequestError(400, emailLogin ? "Enter your email and password." : "Enter your access key.");
     }
-    const { password } = await readJson(req);
-    if (typeof password !== "string" || !password.length || password.length > 256) {
-      throw new RequestError(400, "Enter your access key.");
-    }
-    if (loginChecks >= 4) throw new RequestError(429, "Try signing in again shortly.");
-    loginChecks++;
-    let valid;
-    try {
-      valid = timingSafeEqual(await derive(password, salt, hash.length), hash);
-    } finally {
-      loginChecks--;
-    }
-    if (!valid) {
-      if (failures.size >= 1000 && !failures.has(address)) failures.delete(failures.keys().next().value);
-      failures.set(address, { count: (failures.get(address)?.count ?? 0) + 1, expires: now + 300_000 });
-      throw new RequestError(401, "That access key did not match.");
-    }
-    failures.delete(address);
+    const previous = account;
+    await checkCredential(req, now, async () => {
+      const valid = await matchesPassword(password, previous.hash);
+      return valid && (!emailLogin || normalizeEmail(enteredEmail) === email);
+    }, 401, emailLogin ? "That email or password did not match." : "That access key did not match.");
+    if (previous !== account) throw new RequestError(401, "Sign in with your current password.");
     sessions.delete(sessionId(req));
-    if (sessions.size >= 32) sessions.delete(sessions.keys().next().value);
-    const id = identifier();
-    sessions.set(id, now + sessionDuration);
-    res.setHeader("Set-Cookie", cookie(id, sessionDuration / 1000));
+    startSession(res, now);
     json(res, 200, { signedIn: true });
+  }
+
+  async function changePassword(req, res, owner, now) {
+    const { currentPassword, newPassword } = await readJson(req);
+    if (!isPassword(currentPassword)) throw new RequestError(400, "Enter your current password.");
+    if (!isPassword(newPassword) || newPassword.length < 15 || !newPassword.trim() || newPassword === currentPassword) {
+      throw new RequestError(400, "Choose a different password with 15 to 256 characters.");
+    }
+    const previous = account;
+    const salt = randomBytes(16);
+    let hash;
+    await checkCredential(req, now, async () => {
+      if (!await matchesPassword(currentPassword, previous.hash)) return false;
+      hash = await derive(newPassword, salt, 64);
+      return true;
+    }, 400, "That current password did not match.");
+    if (previous !== account || !sessions.has(owner)) throw new RequestError(401, "Sign in again to change your password.");
+    const next = { email, hash: `${salt.toString("hex")}:${hash.toString("hex")}`, mustChangePassword: false };
+    writeFileSync(`${accountFile}.tmp`, JSON.stringify(next), { mode: 0o600 });
+    renameSync(`${accountFile}.tmp`, accountFile);
+    account = next;
+    sessions.clear();
+    const replacement = startSession(res, Date.now());
+    for (const job of jobs.values()) if (job.owner === owner) job.owner = replacement;
+    json(res, 200, { changed: true });
   }
 
   async function bridge(req, res, path, now) {
@@ -244,7 +311,9 @@ export function createServer({
       const owner = sessionId(req);
       const signedIn = sessions.has(owner);
       if (method === "GET" && path === "/api/session") {
-        return json(res, 200, signedIn ? { signedIn, online: online(now), models } : { signedIn });
+        return json(res, 200, signedIn
+          ? { signedIn, emailLogin, mustChangePassword: account.mustChangePassword, online: online(now), models }
+          : { signedIn, emailLogin });
       }
       if (!signedIn) throw new RequestError(401, "Sign in to Kaia.");
       if (method === "POST" && path === "/api/logout") {
@@ -252,6 +321,10 @@ export function createServer({
         res.setHeader("Set-Cookie", cookie("", 0));
         return json(res, 200, { signedIn: false });
       }
+      if (emailLogin && method === "POST" && path === "/api/account/password") {
+        return await changePassword(req, res, owner, now);
+      }
+      if (account.mustChangePassword) throw new RequestError(403, "Change your temporary password to use Kaia.");
       if (method === "GET" && path === "/api/status") return json(res, 200, { online: online(now) });
       if (method === "GET" && path === "/api/build" && !builds) return json(res, 200, { enabled: false });
       if (builds && (path === "/api/build" || path.startsWith("/api/build/"))) {
