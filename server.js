@@ -203,8 +203,8 @@ export function createServer({
   async function changePassword(req, res, owner, now) {
     const { currentPassword, newPassword } = await readJson(req);
     if (!isPassword(currentPassword)) throw new RequestError(400, "Enter your current password.");
-    if (!isPassword(newPassword) || newPassword.length < 15 || !newPassword.trim() || newPassword === currentPassword) {
-      throw new RequestError(400, "Choose a different password with 15 to 256 characters.");
+    if (!isPassword(newPassword) || newPassword.length < 7 || !newPassword.trim() || newPassword === currentPassword) {
+      throw new RequestError(400, "Choose a different password with 7 to 256 characters.");
     }
     const previous = account;
     const salt = randomBytes(16);
