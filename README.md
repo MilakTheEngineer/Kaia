@@ -25,3 +25,11 @@ Create `bridge.local.json` next to `bridge.ps1` with these settings. Keep it on 
 ```
 
 Run `powershell -NoProfile -ExecutionPolicy RemoteSigned -File .\bridge.ps1`. The bridge uses the workspace's Ollama installation and model files. If Ollama is already running at `127.0.0.1:11436`, `ollamaRoot` is optional. The home PC needs to remain awake while serving requests.
+
+## Build and deploy from Kaia
+
+Attach a writable volume and set `KAIA_BUILD_FILE` to a separate file path on it, such as `/data/build.json`. Set `KAIA_BUILD_TOKEN` to a distinct, random 32-byte base64url secret. The Build tab appears after sign-in when both variables are present. Use one app replica.
+
+On the HP, run build-worker.ps1 with -ConfigPath pointing to a local JSON file holding server (the HTTPS preview origin), token (the matching build token), workspace (an existing dedicated local folder), and node (an absolute Node.exe path). Run local Ollama on port 11436 first. The worker uses a separate copy per job, accepts only the three browser source files, and checks JavaScript syntax without executing generated code. GitHub CI runs the full test suite and builds the app image.
+
+Install a GitHub App restricted to MilakTheEngineer/Kaia with Contents and Pull requests write access. Set `KAIA_GITHUB_APP_ID`, `KAIA_GITHUB_INSTALLATION_ID` and `KAIA_GITHUB_PRIVATE_KEY` in Railway. In Build, review the proposed files, then select **Open pull request** to start GitHub CI. Select **Deploy change** after CI passes to merge the reviewed commit into `main`. Railway deploys from its existing GitHub connection. Use the pull request and Railway deployment history to check rollout status. The web app continues to accept the earlier chat bridge protocol.

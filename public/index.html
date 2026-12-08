@@ -50,6 +50,7 @@
           Kaia
         </div>
         <button class="home-primary home-new" type="button" data-new>＋ New chat</button>
+        <button type="button" data-build-toggle hidden>Build</button>
         <div class="home-history-block" data-history-block hidden>
           <p class="home-caption">Recent chats</p>
           <div class="home-history" data-history></div>
@@ -76,6 +77,22 @@
             </form>
           </div>
         </div>
+        <section class="home-flow" data-build-panel hidden>
+          <h2>Build with Kaia</h2>
+          <form data-build-form>
+            <label>What should Kaia change?
+              <textarea name="task" rows="3" maxlength="1200" required></textarea>
+            </label>
+            <button class="home-primary" type="submit">Start build</button>
+          </form>
+          <p data-build-state role="status"></p>
+          <p data-build-error class="home-error" role="alert" hidden></p>
+          <div data-build-files></div>
+          <button type="button" data-build-publish hidden>Open pull request</button>
+          <button type="button" data-build-deploy hidden>Deploy change</button>
+          <button type="button" data-build-discard hidden>Discard build</button>
+          <a data-build-link hidden>View pull request</a>
+        </section>
       </main>
     </div>
   </div>
