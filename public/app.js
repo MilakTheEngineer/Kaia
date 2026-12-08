@@ -112,11 +112,14 @@ async function request(path, body) {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   };
   const response = await fetch(path, options);
-  const data = await response.json();
+  const data = await response.json().catch(() => null);
   if (!response.ok) {
     if (response.status === 401 && path !== "/api/login") showSignIn();
-    throw new Error(data.error ?? "Kaia could not process the request.");
+    const error = new Error(data?.error ?? "Kaia could not process the request.");
+    error.retryable = [502, 503, 504].includes(response.status);
+    throw error;
   }
+  if (!data) throw new TypeError("Kaia returned an invalid response.");
   return data;
 }
 
@@ -280,7 +283,7 @@ async function getAnswer(id, item) {
     try {
       result = await request(`/api/chat/${id}`);
     } catch (error) {
-      if (!(error instanceof TypeError)) throw error;
+      if (!(error instanceof TypeError) && !error.retryable) throw error;
       await new Promise((resolve) => setTimeout(resolve, 1300));
       continue;
     }
