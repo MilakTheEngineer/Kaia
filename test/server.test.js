@@ -62,8 +62,8 @@ test("email sign-in requires replacing the temporary password and persists later
   const signIn = (password, enteredEmail = "OWNER@example.com") => request("/api/login", { email: enteredEmail, password });
   const auth = (response) => ({ cookie: response.headers.get("set-cookie").split(";")[0] });
   const change = (currentPassword, newPassword, session) => request("/api/account/password", { currentPassword, newPassword }, session);
-  const firstPassword = "a long initial replacement";
-  const nextPassword = "a different long replacement";
+  const firstPassword = "sample7";
+  const nextPassword = "sample8";
 
   assert.deepEqual((await request("/api/session")).data, { signedIn: false, emailLogin: true });
   assert.equal((await signIn(accessKey, "wrong@example.com")).status, 401);
@@ -75,7 +75,7 @@ test("email sign-in requires replacing the temporary password and persists later
   assert.equal((await request("/api/build", undefined, first)).status, 403);
   assert.equal((await request("/api/chat", prompt, first)).status, 403);
   assert.equal((await change("wrong", firstPassword, first)).status, 400);
-  assert.equal((await change(accessKey, "too short", first)).status, 400);
+  assert.equal((await change(accessKey, "short6", first)).status, 400);
   const updated = auth(await change(accessKey, firstPassword, first));
   assert.equal((await request("/api/session", undefined, updated)).data.mustChangePassword, false);
   assert.equal((await request("/api/session", undefined, first)).data.signedIn, false);
