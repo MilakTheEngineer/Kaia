@@ -36,7 +36,7 @@ async function request(path, body) {
   const data = await response.json();
   if (!response.ok) {
     if (response.status === 401 && path !== "/api/login") showSignIn();
-    throw new Error(data.error ?? "Home AI could not process the request.");
+    throw new Error(data.error ?? "Kaia could not process the request.");
   }
   return data;
 }
@@ -238,5 +238,5 @@ try {
   else showSignIn();
 } catch {
   showSignIn();
-  alertAt(loginError, "Home AI could not connect. Try refreshing the page.");
+  alertAt(loginError, "Kaia could not connect. Try refreshing the page.");
 }

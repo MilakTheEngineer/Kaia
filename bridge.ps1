@@ -8,7 +8,7 @@ $remote = [uri]$config.server
 if (-not $remote.IsAbsoluteUri -or
     ($remote.Scheme -ne 'https' -and -not ($remote.Scheme -eq 'http' -and $remote.IsLoopback)) -or
     $remote.UserInfo -or $remote.AbsolutePath -ne '/' -or $remote.Query -or $remote.Fragment) {
-    throw 'The bridge server must be the HTTPS origin of the Home AI app.'
+    throw 'The bridge server must be the HTTPS origin of the Kaia app.'
 }
 if ($config.bridgeToken -cnotmatch '^[A-Za-z0-9_-]{43,128}$') {
     throw 'Set a valid bridge token in the local configuration.'
@@ -60,16 +60,16 @@ function Start-LocalOllama {
 }
 
 Start-LocalOllama
-Write-Host "Home AI bridge is running for $server."
+Write-Host "Kaia bridge is running for $server."
 $wasConnected = $false
 while ($true) {
     try {
         $assignment = Send-Json "$server/bridge/poll" @{ worker = $worker } $headers
-        if (-not $wasConnected) { Write-Host 'Connected to Home AI.' }
+        if (-not $wasConnected) { Write-Host 'Connected to Kaia.' }
         $wasConnected = $true
     } catch {
-        if ([int]$_.Exception.Response.StatusCode -eq 401) { throw 'Home AI rejected the bridge token.' }
-        if ($wasConnected) { Write-Warning "Home AI is temporarily unreachable ($($_.Exception.Status)). Reconnecting." }
+        if ([int]$_.Exception.Response.StatusCode -eq 401) { throw 'Kaia rejected the bridge token.' }
+        if ($wasConnected) { Write-Warning "Kaia is temporarily unreachable ($($_.Exception.Status)). Reconnecting." }
         $wasConnected = $false
         Start-Sleep -Seconds 8
         continue
@@ -86,7 +86,7 @@ while ($true) {
         Start-LocalOllama
         $reply = Send-Json "$ollama/api/chat" @{
             model = $job.model
-            messages = @($job.messages)
+            messages = @(@{ role = 'system'; content = 'Your name is Kaia. You are the user''s local AI assistant.' }) + @($job.messages)
             stream = $false
             think = 'low'
             options = @{ num_ctx = 8192; num_predict = 1536 }

@@ -55,12 +55,12 @@ async function readJson(req) {
 
 function checkOrigin(req) {
   if (req.headers["sec-fetch-site"] === "cross-site") {
-    throw new RequestError(403, "Open Home AI directly to sign in or chat.");
+    throw new RequestError(403, "Open Kaia directly to sign in or chat.");
   }
   if (req.headers.origin) {
     const origin = URL.parse(req.headers.origin);
     if (!origin || origin.host !== req.headers.host) {
-      throw new RequestError(403, "Open Home AI directly to sign in or chat.");
+      throw new RequestError(403, "Open Kaia directly to sign in or chat.");
     }
   }
 }
@@ -90,7 +90,7 @@ export function createServer({
 } = {}) {
   if (!/^[0-9a-f]{32}:[0-9a-f]{128}$/.test(passwordHash ?? "") ||
       !/^[A-Za-z0-9_-]{43,128}$/.test(bridgeToken ?? "")) {
-    throw new Error("Set a valid APP_PASSWORD_HASH and BRIDGE_TOKEN before starting Home AI.");
+    throw new Error("Set a valid APP_PASSWORD_HASH and BRIDGE_TOKEN before starting Kaia.");
   }
   const [salt, hash] = passwordHash.split(":").map((value) => Buffer.from(value, "hex"));
   const expectedBridge = Buffer.from(`Bearer ${bridgeToken}`);
@@ -224,7 +224,7 @@ export function createServer({
       if (method === "GET" && path === "/api/session") {
         return json(res, 200, signedIn ? { signedIn, online: online(now), models } : { signedIn });
       }
-      if (!signedIn) throw new RequestError(401, "Sign in to Home AI.");
+      if (!signedIn) throw new RequestError(401, "Sign in to Kaia.");
       if (method === "POST" && path === "/api/logout") {
         sessions.delete(owner);
         res.setHeader("Set-Cookie", cookie("", 0));
@@ -234,7 +234,7 @@ export function createServer({
       if (method === "POST" && path === "/api/chat") {
         const body = await readJson(req);
         const messages = messagesFrom(body);
-        if (!online(Date.now())) throw new RequestError(503, "The home PC is offline. Start the Home AI bridge on that PC.");
+        if (!online(Date.now())) throw new RequestError(503, "The home PC is offline. Start the Kaia bridge on that PC.");
         if (currentJob) throw new RequestError(409, "The home PC is already answering a message. Try again shortly.");
         if (jobs.size >= 32) throw new RequestError(429, "Too many recent messages. Try again shortly.");
         const id = identifier();
@@ -251,13 +251,13 @@ export function createServer({
     } catch (error) {
       if (res.writableEnded || res.destroyed) return;
       const status = error instanceof RequestError ? error.status : 500;
-      if (status === 500) console.error("Home AI request failed:", error.name);
-      json(res, status, { error: status === 500 ? "Home AI could not process the request." : error.message });
+      if (status === 500) console.error("Kaia request failed:", error.name);
+      json(res, status, { error: status === 500 ? "Kaia could not process the request." : error.message });
     }
   });
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const port = Number(process.env.PORT ?? 8080);
-  createServer().listen(port, "0.0.0.0", () => console.log(`Home AI is listening on port ${port}.`));
+  createServer().listen(port, "0.0.0.0", () => console.log(`Kaia is listening on port ${port}.`));
 }

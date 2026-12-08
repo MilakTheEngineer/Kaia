@@ -1,4 +1,4 @@
-# Home AI
+# Kaia
 
 A browser chat for a single household account. Railway runs the chat app. A Windows bridge makes outbound HTTPS requests to pick up work and sends prompts to Ollama on the HP over loopback.
 
