@@ -84,16 +84,70 @@ while ($true) {
     try {
         if ($job.model -cnotin $availableModels) { throw 'The model is outside the local allowlist.' }
         Start-LocalOllama
-        $reply = Send-Json "$ollama/api/chat" @{
+        $request = @{
             model = $job.model
             messages = @(@{ role = 'system'; content = 'Your name is Kaia. You are the user''s local AI assistant.' }) + @($job.messages)
             stream = $false
             think = 'low'
             options = @{ num_ctx = 8192; num_predict = 1536 }
             keep_alive = '4m'
-        } @{} 180
-        if ([string]::IsNullOrWhiteSpace($reply.message.content)) { throw 'Ollama returned no answer.' }
-        $result.reply = [string]$reply.message.content
+        }
+        if ($assignment.partials -eq $true) {
+            Add-Type -AssemblyName System.Net.Http
+            $request.stream = $true
+            $client = [Net.Http.HttpClient]::new()
+            $client.Timeout = [TimeSpan]::FromSeconds(180)
+            $body = [Net.Http.StringContent]::new(($request | ConvertTo-Json -Depth 8 -Compress), [Text.Encoding]::UTF8, 'application/json')
+            $message = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Post, "$ollama/api/chat")
+            $message.Content = $body
+            $reader = $null
+            $response = $null
+            $deadline = [Diagnostics.Stopwatch]::StartNew()
+            try {
+                $response = $client.SendAsync($message, [Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
+                $null = $response.EnsureSuccessStatusCode()
+                $reader = [IO.StreamReader]::new($response.Content.ReadAsStreamAsync().GetAwaiter().GetResult())
+                $answer = [Text.StringBuilder]::new()
+                $sequence = 0
+                $lastUpdate = -1000
+                $finished = $false
+                while ($deadline.Elapsed.TotalSeconds -lt 180) {
+                    $pendingLine = $reader.ReadLineAsync()
+                    if (-not $pendingLine.Wait([Math]::Max(1, 180000 - [int]$deadline.ElapsedMilliseconds))) { break }
+                    $line = $pendingLine.Result
+                    if ($null -eq $line) { break }
+                    if (-not $line) { continue }
+                    $chunk = $line | ConvertFrom-Json
+                    if ($chunk.error) { throw 'Ollama interrupted the reply.' }
+                    $content = [string]$chunk.message.content
+                    $space = [Math]::Min($content.Length, 8000 - $answer.Length)
+                    if ($space -gt 0) { $null = $answer.Append($content.Substring(0, $space)) }
+                    if ($chunk.done) { $finished = $true; break }
+                    if ($space -gt 0 -and $deadline.ElapsedMilliseconds - $lastUpdate -ge 850) {
+                        $sequence++
+                        try {
+                            Send-Json "$server/bridge/partial" @{
+                                id = $job.id; worker = $worker; sequence = $sequence; text = $answer.ToString()
+                            } $headers 2 | Out-Null
+                        } catch {
+                            # A later snapshot includes any text missed during this update.
+                        }
+                        $lastUpdate = $deadline.ElapsedMilliseconds
+                    }
+                }
+                if (-not $finished) { throw 'Ollama did not finish the reply.' }
+                $result.reply = $answer.ToString()
+            } finally {
+                if ($reader) { $reader.Dispose() }
+                if ($response) { $response.Dispose() }
+                $message.Dispose()
+                $client.Dispose()
+            }
+        } else {
+            $reply = Send-Json "$ollama/api/chat" $request @{} 180
+            $result.reply = [string]$reply.message.content
+        }
+        if ([string]::IsNullOrWhiteSpace($result.reply)) { throw 'Ollama returned no answer.' }
     } catch {
         $result.error = $true
         Write-Warning 'Ollama could not complete a request.'

@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { scryptSync } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { createServer } from "../server.js";
 
@@ -13,8 +16,8 @@ const model = "qwen3.8:27b";
 const worker = "test_bridge_123456789";
 const prompt = { model, messages: [{ role: "user", content: "Kia ora" }] };
 
-async function start(t) {
-  const server = createServer({ passwordHash, bridgeToken, secure: false });
+async function start(t, options) {
+  const server = createServer({ passwordHash, bridgeToken, secure: false, ...options });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(() => new Promise((resolve) => server.close(resolve)));
@@ -49,6 +52,44 @@ test("credentials, model validation, and origin checks protect the home PC", asy
   assert.equal((await request("/api/status", undefined, auth)).status, 401);
 });
 
+test("email sign-in requires replacing the temporary password and persists later changes", async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "kaia-account-"));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const accountFile = join(folder, "account.json");
+  const email = "owner@example.com";
+  const options = { accountEmail: email, accountFile, initialHash: passwordHash };
+  const request = await start(t, options);
+  const signIn = (password, enteredEmail = "OWNER@example.com") => request("/api/login", { email: enteredEmail, password });
+  const auth = (response) => ({ cookie: response.headers.get("set-cookie").split(";")[0] });
+  const change = (currentPassword, newPassword, session) => request("/api/account/password", { currentPassword, newPassword }, session);
+  const firstPassword = "a long initial replacement";
+  const nextPassword = "a different long replacement";
+
+  assert.deepEqual((await request("/api/session")).data, { signedIn: false, emailLogin: true });
+  assert.equal((await signIn(accessKey, "wrong@example.com")).status, 401);
+  assert.equal((await request("/api/login", { password: accessKey })).status, 400);
+  assert.equal((await change(accessKey, firstPassword)).status, 401);
+  const first = auth(await signIn(accessKey));
+  const second = auth(await signIn(accessKey));
+  assert.equal((await request("/api/session", undefined, first)).data.mustChangePassword, true);
+  assert.equal((await request("/api/build", undefined, first)).status, 403);
+  assert.equal((await request("/api/chat", prompt, first)).status, 403);
+  assert.equal((await change("wrong", firstPassword, first)).status, 400);
+  assert.equal((await change(accessKey, "too short", first)).status, 400);
+  const updated = auth(await change(accessKey, firstPassword, first));
+  assert.equal((await request("/api/session", undefined, updated)).data.mustChangePassword, false);
+  assert.equal((await request("/api/session", undefined, first)).data.signedIn, false);
+  assert.equal((await request("/api/session", undefined, second)).data.signedIn, false);
+  assert.equal((await signIn(accessKey)).status, 401);
+
+  const changed = await change(firstPassword, nextPassword, updated);
+  assert.equal(changed.status, 200);
+  assert.equal(readFileSync(accountFile, "utf8").includes(nextPassword), false);
+  const restarted = await start(t, { ...options, initialHash: undefined });
+  assert.equal((await restarted("/api/login", { email, password: firstPassword })).status, 401);
+  assert.equal((await restarted("/api/login", { email, password: nextPassword })).status, 200);
+});
+
 test("the authorized bridge claims one chat and returns a reply only to its session", async (t) => {
   const request = await start(t);
   const auth = await logIn(request);
@@ -64,8 +105,26 @@ test("the authorized bridge claims one chat and returns a reply only to its sess
   assert.deepEqual((await request("/bridge/poll", { worker: "other_bridge_123456789" }, bridgeHeaders)).data, { job: null });
   assert.equal((await request(`/api/chat/${id}`, undefined, otherSession)).status, 404);
 
+  const snapshot = { id, worker, sequence: 2, text: "Kia ora" };
+  assert.equal((await request("/bridge/partial", snapshot, bridgeHeaders)).status, 200);
+  assert.equal((await request("/bridge/partial", { ...snapshot, sequence: 1, text: "Kia" }, bridgeHeaders)).status, 200);
+  assert.equal((await request("/bridge/partial", { ...snapshot, worker: "other_bridge_123456789" }, bridgeHeaders)).status, 404);
+  assert.deepEqual((await request(`/api/chat/${id}`, undefined, auth)).data, { state: "running", partial: "Kia ora" });
+
   const result = { id, worker, reply: "Kia ora!" };
   assert.equal((await request("/bridge/result", result, bridgeHeaders)).status, 200);
   assert.equal((await request("/bridge/result", result, bridgeHeaders)).status, 200);
   assert.deepEqual((await request(`/api/chat/${id}`, undefined, auth)).data, { state: "complete", reply: "Kia ora!" });
+});
+
+test("the existing bridge can finish a reply without snapshots", async (t) => {
+  const request = await start(t);
+  const auth = await logIn(request);
+  await request("/bridge/poll", { worker }, bridgeHeaders);
+  const { data: { id } } = await request("/api/chat", prompt, auth);
+  await request("/bridge/poll", { worker }, bridgeHeaders);
+  await request("/bridge/result", { id, worker, reply: "Hello from the existing bridge." }, bridgeHeaders);
+  assert.deepEqual((await request(`/api/chat/${id}`, undefined, auth)).data, {
+    state: "complete", reply: "Hello from the existing bridge.",
+  });
 });
