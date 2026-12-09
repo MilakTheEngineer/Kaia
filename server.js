@@ -5,6 +5,7 @@ import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { createBuilds } from "./builds.js";
+import { maxBuildResultBytes } from "./build-protocol.js";
 
 const derive = promisify(scrypt);
 const hashFormat = /^[0-9a-f]{32}:[0-9a-f]{128}$/;
@@ -38,7 +39,7 @@ function json(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
-async function readJson(req) {
+async function readJson(req, limit = 128_000) {
   if (req.headers["content-type"]?.split(";")[0].trim() !== "application/json") {
     throw new RequestError(415, "Send JSON to this endpoint.");
   }
@@ -46,7 +47,9 @@ async function readJson(req) {
   let bytes = 0;
   for await (const chunk of req) {
     bytes += chunk.length;
-    if (bytes > 128_000) throw new RequestError(413, "This conversation is too large.");
+    if (bytes > limit) {
+      throw new RequestError(413, limit === maxBuildResultBytes ? "This patch is too large." : "This conversation is too large.");
+    }
     chunks.push(chunk);
   }
   try {
@@ -305,7 +308,10 @@ export function createServer({
         return res.end(body);
       }
       if (path.startsWith("/bridge/")) return await bridge(req, res, path, now);
-      if (builds && path.startsWith("/build-worker/")) return json(res, 200, await builds.worker(req, path, readJson));
+      if (builds && path.startsWith("/build-worker/")) {
+        const readWorkerBody = path === "/build-worker/result" ? (request) => readJson(request, maxBuildResultBytes) : readJson;
+        return json(res, 200, await builds.worker(req, path, readWorkerBody));
+      }
       if (method === "POST") checkOrigin(req);
       if (method === "POST" && path === "/api/login") return await login(req, res, now);
       const owner = sessionId(req);

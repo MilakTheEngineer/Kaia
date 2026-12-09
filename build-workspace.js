@@ -1,8 +1,9 @@
 import { execFile } from "node:child_process";
 import { copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import { validRepoPath } from "./build-protocol.js";
+import { maxDiffBytes, validRepoPath } from "./build-protocol.js";
 
 const exec = promisify(execFile);
 const sha = /^[a-f0-9]{40}$/;
@@ -22,6 +23,21 @@ function registerPath(names, path) {
   }
 }
 
+const jsonBytes = (value) => Buffer.byteLength(JSON.stringify(value));
+
+function fitDiffs(diffs) {
+  if (jsonBytes(diffs) <= maxDiffBytes) return diffs;
+  const budget = Math.floor((maxDiffBytes - 2) / diffs.length) - 1;
+  return diffs.map((diff) => {
+    if (jsonBytes(diff) <= budget) return diff;
+    const entry = { ...diff, truncated: true };
+    while (jsonBytes(entry) > budget) {
+      entry.patch = entry.patch.slice(0, Math.floor(entry.patch.length * budget / jsonBytes(entry)));
+    }
+    return entry;
+  });
+}
+
 export async function withWorktree({ git = "git", repo, workspace }, { base, tree }, run) {
   if (!sha.test(base) || !sha.test(tree)) throw Error("Invalid build commit.");
   const parent = await mkdtemp(join(await realpath(workspace), "kaia-"));
@@ -29,7 +45,7 @@ export async function withWorktree({ git = "git", repo, workspace }, { base, tre
   const options = ["-c", "core.autocrlf=false", "-c", `core.hooksPath=${join(parent, "hooks")}`];
   const command = (cwd, args) => exec(git, [...options, ...args], {
     cwd, windowsHide: true, timeout: 60_000, maxBuffer: 1_000_000,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" },
   });
   let added = false;
   try {
@@ -98,11 +114,11 @@ export async function withWorktree({ git = "git", repo, workspace }, { base, tre
             pending.set(path, replace);
             continue;
           }
-          if (!find) throw Error("Existing files require an exact search string.");
           const content = pending.has(path) ? pending.get(path) : await read(path);
+          if (!find && content) throw Error("Existing files require an exact search string.");
           if (tracked.has(path) && !originals.has(path)) originals.set(path, content);
-          const offset = content.indexOf(find);
-          if (offset < 0 || content.indexOf(find, offset + 1) >= 0) {
+          const offset = find ? content.indexOf(find) : 0;
+          if (offset < 0 || (find && content.indexOf(find, offset + 1) >= 0)) {
             throw Error(`An edit in ${path} must match exactly once. Read that file and try again.`);
           }
           pending.set(path, content.slice(0, offset) + replace + content.slice(offset + find.length));
@@ -122,6 +138,24 @@ export async function withWorktree({ git = "git", repo, workspace }, { base, tre
         })));
         return results.filter(({ path, content }) => content !== originals.get(path));
       },
+      async diffs(changes) {
+        const diffs = [];
+        const flags = ["--no-ext-diff", "--no-textconv", "--no-color", "--no-renames"];
+        for (const { path } of changes) {
+          const args = newPaths.has(path)
+            ? ["diff", "--no-index", ...flags, "--", "/dev/null", path]
+            : ["diff", ...flags, "HEAD", "--", path];
+          try {
+            const { stdout } = await command(checkout, args);
+            diffs.push({ path, patch: stdout, truncated: false });
+          } catch (error) {
+            // Git's no-index diff exits with 1 when the two inputs differ.
+            if (!newPaths.has(path) || error.code !== 1 || !error.stdout || error.stderr) throw error;
+            diffs.push({ path, patch: error.stdout, truncated: false });
+          }
+        }
+        return fitDiffs(diffs);
+      },
       async snapshot(folder) {
         await mkdir(folder);
         for (const path of worktree.paths()) {
@@ -135,7 +169,29 @@ export async function withWorktree({ git = "git", repo, workspace }, { base, tre
     };
     return await run(worktree);
   } finally {
-    if (added) await command(repo, ["worktree", "remove", "--force", checkout]);
-    await rm(parent, { recursive: true, force: true });
+    try {
+      if (added) {
+        for (let attempt = 1; ; attempt++) {
+          try {
+            await command(repo, ["worktree", "remove", "--force", checkout]);
+            break;
+          } catch (error) {
+            if (/is not a working tree/i.test(error.stderr ?? "") &&
+                !(await lstat(checkout).catch((missing) => {
+                  if (missing.code === "ENOENT") return undefined;
+                  throw missing;
+                }))) break;
+            if (!/permission denied|access is denied|cannot unlink/i.test(error.stderr ?? "")) throw error;
+            if (attempt === 3) {
+              console.warn("Git could not finish removing metadata for the disposable worktree.");
+              break;
+            }
+            await delay(300 * attempt);
+          }
+        }
+      }
+    } finally {
+      await rm(parent, { recursive: true, force: true, maxRetries: 3 });
+    }
   }
 }

@@ -65,6 +65,7 @@
         <header class="home-top">
           <h1 id="home-chat-title">New chat</h1>
           <label class="home-picker"><span class="home-caption">Model</span><select data-model></select></label>
+          <button type="button" data-build-changes-toggle aria-controls="kaia-changes" aria-expanded="false" hidden>Changes</button>
         </header>
         <p data-account-status role="status" hidden></p>
         <div class="home-flow">
@@ -77,25 +78,36 @@
             </form>
           </div>
         </div>
-        <section class="home-flow" data-build-panel hidden>
-          <h2>Build with Kaia</h2>
-          <form data-build-form>
-            <label>What should Kaia change?
-              <textarea name="task" rows="3" maxlength="1200" required></textarea>
-            </label>
-            <button class="home-primary" type="submit">Start build</button>
-          </form>
-          <p data-build-state role="status"></p>
-          <p data-build-error class="home-error" role="alert" hidden></p>
-          <details data-build-checks hidden>
-            <summary></summary>
-            <pre></pre>
-          </details>
-          <div data-build-files></div>
-          <button type="button" data-build-publish hidden>Open pull request</button>
-          <button type="button" data-build-deploy hidden>Deploy change</button>
-          <button type="button" data-build-discard hidden>Discard build</button>
-          <a data-build-link hidden>View pull request</a>
+        <section class="home-build" data-build-panel aria-label="Build" hidden>
+          <div class="home-flow">
+            <div class="home-build-thread">
+              <div class="home-messages" data-build-messages role="log" aria-label="Build conversation"></div>
+              <div class="home-build-activity">
+                <p data-build-state role="status"></p>
+                <div data-build-checks hidden></div>
+              </div>
+            </div>
+            <div>
+              <div class="home-build-actions">
+                <button type="button" data-build-publish hidden>Open pull request</button>
+                <button type="button" data-build-deploy hidden>Deploy change</button>
+                <button type="button" data-build-discard hidden>Discard build</button>
+                <a data-build-link hidden>View pull request</a>
+              </div>
+              <p data-build-error class="home-error" role="alert" hidden></p>
+              <form class="home-compose" data-build-form>
+                <textarea name="task" rows="1" aria-label="Build message" placeholder="What should Kaia change?" maxlength="1200" required></textarea>
+                <button class="home-primary" type="submit" data-build-send disabled>Start build</button>
+              </form>
+            </div>
+          </div>
+          <aside class="home-changes" id="kaia-changes" data-build-changes aria-labelledby="kaia-changes-title" hidden>
+            <div class="home-changes-header">
+              <h2 id="kaia-changes-title">Changes</h2>
+              <button type="button" data-build-changes-close>Close</button>
+            </div>
+            <div data-build-files></div>
+          </aside>
         </section>
       </main>
     </div>

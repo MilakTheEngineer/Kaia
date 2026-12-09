@@ -53,6 +53,60 @@ test("a worktree proposal survives restart, requires passing checks and rejects 
   assert.equal((await resumed.user("GET", "/api/build")).job.state, "discarded");
 });
 
+test("steering invalidates stale checks and reopens a saved draft on the same base", async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "kaia-steer-test-"));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  t.mock.method(globalThis, "fetch", async () => Response.json({ sha: "base", commit: { tree: { sha: "tree" } } }));
+  const token = "x".repeat(43);
+  const options = { token, file: join(folder, "state.json"), RequestError, githubApp: {} };
+  let build = createBuilds(options);
+  const { id } = await build.user("POST", "/api/build", { task: "Clarify a label" });
+  const worker = "f".repeat(32);
+  const auth = { method: "POST", headers: { authorization: `Bearer ${token}` } };
+  const call = (path, body = {}) => build.worker(auth, `/build-worker/${path}`,
+    async () => ({ id, worker, protocol: 2, steering: true, ...body }));
+  const state = async () => (await build.user("GET", "/api/build")).job;
+  const changes = [{ path: "public/index.html", content: "<button>Changes</button>\n", mode: "100644" }];
+  const diffs = [{ path: "public/index.html", patch: "@@ -1 +1 @@\n-Old\n+Changes\n", truncated: false }];
+  const check = { attempt: 1, status: "passed", output: "All tests passed." };
+
+  await call("poll");
+  await call("progress", { stage: "testing", check, revision: 0 });
+  const message = { id, messageId: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", text: "Use Changes as the label" };
+  await build.user("POST", "/api/build/steer", message);
+  await build.user("POST", "/api/build/steer", message);
+  const progress = await call("progress", { stage: "testing", check, revision: 0 });
+  assert.deepEqual(progress.followups, [{ id: message.messageId, text: message.text }]);
+  assert.equal((await state()).check, undefined);
+  await call("result", { changes, diffs, revision: 0 });
+  assert.equal((await state()).state, "queued");
+  assert.equal((await state()).draft, undefined);
+
+  build = createBuilds(options);
+  assert.deepEqual(await call("poll", { steering: false }), { job: null });
+  const { job } = await call("poll");
+  assert.equal(job.base, "base");
+  assert.deepEqual(job.draft, changes);
+  assert.equal(job.followups.length, 1);
+  await call("progress", { stage: "testing", check: { ...check, status: "failed" }, revision: 1 });
+  await call("progress", { stage: "testing", check: { ...check, attempt: 2 }, revision: 1 });
+  await assert.rejects(call("result", { changes, diffs: [], revision: 1 }), /diff for each changed file/);
+  await call("result", { changes, diffs, revision: 1 });
+  assert.equal((await state()).state, "review");
+  assert.deepEqual((await state()).diffs, diffs);
+  assert.deepEqual((await state()).checks.map(({ status }) => status), ["failed", "passed"]);
+  await assert.rejects(build.user("POST", "/api/build/publish", { id, revision: 0 }), /patch changed/);
+
+  await build.user("POST", "/api/build/steer", {
+    id, messageId: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", text: "Use Review changes instead",
+  });
+  assert.equal((await state()).state, "queued");
+  assert.equal((await state()).diffs, undefined);
+  const revision = (await call("poll")).job;
+  assert.deepEqual(revision.draft, changes);
+  assert.equal(revision.followups.length, 2);
+});
+
 test("deployment requires successful CI and merges only the reviewed GitHub commit", async (t) => {
   const folder = mkdtempSync(join(tmpdir(), "kaia-deploy-test-"));
   t.after(() => rmSync(folder, { recursive: true, force: true }));

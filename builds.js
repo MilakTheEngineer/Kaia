@@ -1,11 +1,16 @@
 import { createSign, randomUUID, timingSafeEqual } from "node:crypto";
 import { dirname } from "node:path";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { maxTestAttempts, maxTestOutput, validChanges, workerProtocol } from "./build-protocol.js";
+import { maxTestAttempts, maxTestOutput, validChanges, validDiffs, workerProtocol } from "./build-protocol.js";
 
 const repo = "MilakTheEngineer/Kaia";
 const legacyFiles = ["public/index.html", "public/app.css", "public/app.js"];
 const ttl = 20 * 60_000;
+const maxFollowups = 12;
+const requestId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+const followupsFor = (job) => job.followups ?? [];
+const steerable = (job) => job.state === "queued" || job.state === "review" || (job.state === "running" && job.steering);
 
 async function github(path, { token, method = "GET", data } = {}) {
   const response = await fetch(`https://api.github.com/repos/${repo}${path}`, {
@@ -54,7 +59,8 @@ export function createBuilds({ token, file, githubApp, RequestError }) {
   }
   async function publish() {
     const token = await installationToken(githubApp);
-    const branch = `kaia/${job.id}`;
+    const revision = followupsFor(job).length;
+    const branch = revision ? `kaia/${job.id}-${revision}` : `kaia/${job.id}`;
     const branchPath = `/git/ref/heads/${branch}`;
     const existing = await github(branchPath, { token });
     if (existing.status !== 200 && existing.status !== 404) throw Error("GitHub could not check the feature branch.");
@@ -117,8 +123,9 @@ export function createBuilds({ token, file, githubApp, RequestError }) {
       refresh();
       if (method === "GET" && path === "/api/build") {
         if (!job) return { enabled: true, canPublish: Boolean(githubApp) };
-        const { sources, worker, ...visible } = job;
-        return { enabled: true, canPublish: Boolean(githubApp), job: visible };
+        const { sources, worker, draft, ...visible } = job;
+        return { enabled: true, canPublish: Boolean(githubApp),
+          job: { ...visible, canSteer: Boolean(steerable(job) && followupsFor(job).length < maxFollowups) } };
       }
       if (method !== "POST") throw new RequestError(404, "Unknown build route.");
       if (path === "/api/build") {
@@ -138,6 +145,27 @@ export function createBuilds({ token, file, githubApp, RequestError }) {
       }
       if (creating || publishing) throw new RequestError(409, "Wait for the current operation.");
       if (!job || body.id !== job.id) throw new RequestError(404, "Build not found.");
+      if (path === "/api/build/steer") {
+        const text = typeof body.text === "string" ? body.text.trim() : "";
+        if (typeof body.messageId !== "string" || !requestId.test(body.messageId) || !text || text.length > 1200) {
+          throw new RequestError(400, "Enter a follow-up in 1–1200 characters.");
+        }
+        const followups = followupsFor(job);
+        const previous = followups.find(({ id }) => id === body.messageId);
+        if (previous?.text === text) return { received: true };
+        if (previous || !steerable(job) || followups.length >= maxFollowups) {
+          throw new RequestError(409, "This build cannot accept another follow-up.");
+        }
+        const next = { ...job, followups: [...followups, { id: body.messageId, text }], check: undefined, checks: [],
+          expires: Date.now() + ttl };
+        if (job.state === "review") {
+          save({ ...next, state: "queued", stage: undefined, worker: undefined, draft: job.changes,
+            changes: undefined, diffs: undefined });
+        } else {
+          save(next);
+        }
+        return { received: true };
+      }
       if (path === "/api/build/discard" && job.state === "published" && job.number && githubApp) {
         publishing = true;
         try {
@@ -155,6 +183,9 @@ export function createBuilds({ token, file, githubApp, RequestError }) {
         return { discarded: true };
       }
       if (path === "/api/build/publish" && job.state === "review" && githubApp) {
+        if ((body.revision ?? 0) !== followupsFor(job).length) {
+          throw new RequestError(409, "The patch changed. Review Changes before opening a pull request.");
+        }
         publishing = true;
         try {
           const pullRequest = await publish();
@@ -185,16 +216,21 @@ export function createBuilds({ token, file, githubApp, RequestError }) {
       if (path === "/build-worker/poll") {
         if (!job || (job.state !== "queued" && !(job.state === "running" && job.worker === body.worker))) return { job: null };
         if (body.protocol !== workerProtocol && !job.sources) return { job: null };
+        const steering = body.protocol === workerProtocol && body.steering === true;
+        const followups = followupsFor(job);
+        if (!steering && followups.length) return { job: null };
         if (job.state === "queued") {
           const { sources, ...record } = job;
-          save({ ...record, ...(body.protocol !== workerProtocol && { sources }),
+          save({ ...record, ...(body.protocol !== workerProtocol && { sources }), steering,
             worker: body.worker, state: "running", expires: Date.now() + ttl });
         }
-        const { id, task, base, tree, sources } = job;
-        return { job: sources ? { id, task, sources } : { id, task, base, tree } };
+        const { id, task, base, tree, sources, draft } = job;
+        return { job: sources ? { id, task, sources } : { id, task, base, tree, ...(steering && { followups, draft }) } };
       }
       if (!["/build-worker/progress", "/build-worker/result"].includes(path) ||
           !job || job.id !== body.id || job.worker !== body.worker) throw new RequestError(404, "Build not found.");
+      const followups = followupsFor(job);
+      const stale = job.steering && body.revision !== followups.length;
       if (path === "/build-worker/progress") {
         if (job.state !== "running" || job.sources) throw new RequestError(409, "Build is no longer running.");
         if (!["checkout", "editing", "testing", "repairing"].includes(body.stage) ||
@@ -203,31 +239,45 @@ export function createBuilds({ token, file, githubApp, RequestError }) {
               typeof body.check.output !== "string" || body.check.output.length > maxTestOutput))) {
           throw new RequestError(400, "Invalid build progress.");
         }
-        const check = body.check && { attempt: body.check.attempt, status: body.check.status, output: body.check.output };
-        save({ ...job, stage: body.stage, check: check || job.check, expires: Date.now() + ttl });
-        return { received: true };
+        const check = body.check && !stale
+          ? { attempt: body.check.attempt, status: body.check.status, output: body.check.output } : undefined;
+        const checks = check
+          ? [...(job.checks ?? []).filter((entry) => entry.attempt !== check.attempt), check].sort((a, b) => a.attempt - b.attempt)
+          : job.checks;
+        save({ ...job, stage: body.stage, check: check ?? job.check, checks, expires: Date.now() + ttl });
+        return { received: true, ...(job.steering && { followups }) };
       }
       if (["review", "error", "published", "merged"].includes(job.state)) return { received: true };
       if (job.state !== "running") throw new RequestError(409, "Build is no longer running.");
+      const changes = Array.isArray(body.changes) && body.changes.map((entry) => ({
+        path: entry?.path, content: entry?.content, mode: job.sources ? "100644" : entry?.mode,
+      }));
+      if (stale) {
+        save({ ...job, worker: undefined, state: "queued", stage: undefined, check: undefined, checks: [],
+          draft: validChanges(changes) ? changes : job.draft, expires: Date.now() + ttl });
+        return { received: true };
+      }
       if (body.error === true) {
         const error = ({
           checkout: "The coding worker could not check out the requested commit.",
           editing: "The coding worker could not produce a valid patch.",
           testing: "The isolated test runner could not complete the checks.",
+          reviewing: "The coding worker could not prepare the file diffs.",
           failed: "Tests still fail after repair attempts. See the test output.",
         })[body.reason] ?? "The coding worker could not complete the build.";
         save({ ...job, state: "error", error });
         return { received: true };
       }
-      const changes = Array.isArray(body.changes) && body.changes.map((entry) => ({
-        path: entry?.path, content: entry?.content, mode: job.sources ? "100644" : entry?.mode,
-      }));
       if (!validChanges(changes) || (job.sources
         ? changes.some(({ path }) => !legacyFiles.includes(path) || !job.sources.some((source) => source.path === path))
         : job.check?.status !== "passed")) {
         throw new RequestError(400, "Submit a valid patch after the local checks pass.");
       }
-      save({ ...job, state: "review", changes });
+      const diffs = Array.isArray(body.diffs) && body.diffs.map((item) => ({
+        path: item?.path, patch: item?.patch, truncated: item?.truncated,
+      }));
+      if (job.steering && !validDiffs(diffs, changes)) throw new RequestError(400, "Submit a diff for each changed file.");
+      save({ ...job, state: "review", draft: undefined, changes, diffs: job.steering ? diffs : undefined });
       return { received: true };
     },
   };
