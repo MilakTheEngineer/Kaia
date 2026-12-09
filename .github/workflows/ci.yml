@@ -18,3 +18,7 @@ jobs:
       - run: node --check public/app.js
       - run: npm test
       - run: docker build -t kaia-ci .
+      - run: docker pull node:24-bookworm
+      - run: node --test test/build-worker.test.js
+        env:
+          KAIA_DOCKER_TEST: '1'

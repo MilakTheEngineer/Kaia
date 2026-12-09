@@ -6,17 +6,22 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { createBuilds } from "../builds.js";
 
-test("a UI proposal survives restart, rejects paths outside the workspace, and can be discarded", async (t) => {
+class RequestError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+test("a worktree proposal survives restart, requires passing checks and rejects paths outside the repository", async (t) => {
   const folder = mkdtempSync(join(tmpdir(), "kaia-build-test-"));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   t.mock.method(globalThis, "fetch", async (url) => {
-    const content = url.endsWith("/commits/main")
-      ? { sha: "test-commit", commit: { tree: { sha: "test-tree" } } }
-      : { size: 6, encoding: "base64", content: Buffer.from("source").toString("base64") };
-    return Response.json(content);
+    assert.ok(url.endsWith("/commits/main"));
+    return Response.json({ sha: "test-commit", commit: { tree: { sha: "test-tree" } } });
   });
   const token = "x".repeat(43);
-  const options = { token, file: join(folder, "state.json"), RequestError: Error };
+  const options = { token, file: join(folder, "state.json"), RequestError };
   const first = createBuilds(options);
   const { id } = await first.user("POST", "/api/build", { task: "Update the send button" });
   const read = (data) => async () => data;
@@ -24,18 +29,26 @@ test("a UI proposal survives restart, rejects paths outside the workspace, and c
   const worker = "f".repeat(32);
   const resumed = createBuilds(options);
   await assert.rejects(resumed.worker({ ...auth, headers: {} }, "/build-worker/poll", read({ worker })));
-  const claimed = await resumed.worker(auth, "/build-worker/poll", read({ worker }));
+  assert.deepEqual(await resumed.worker(auth, "/build-worker/poll", read({ worker })), { job: null });
+  const claimed = await resumed.worker(auth, "/build-worker/poll", read({ worker, protocol: 2 }));
   assert.equal(claimed.job.id, id);
-  assert.equal(claimed.job.sources.length, 3);
+  assert.equal(claimed.job.base, "test-commit");
+  assert.equal(claimed.job.tree, "test-tree");
+  const changes = [{ path: "test/new.test.js", content: "// New test\n", mode: "100644" }];
   await assert.rejects(resumed.worker(auth, "/build-worker/result", read({
-    id, worker, changes: [{ path: "../server.js", content: "blocked" }],
-  })));
-  await resumed.worker(auth, "/build-worker/result", read({
-    id, worker, changes: [{ path: "public/app.css", content: "body { color: blue; }" }],
+    id, worker, changes,
+  })), /after the local checks pass/);
+  await resumed.worker(auth, "/build-worker/progress", read({
+    id, worker, stage: "testing", check: { attempt: 2, status: "passed", output: "All tests passed." },
   }));
+  await assert.rejects(resumed.worker(auth, "/build-worker/result", read({
+    id, worker, changes: [{ path: "../server.js", content: "blocked", mode: "100644" }],
+  })), /valid patch/);
+  await resumed.worker(auth, "/build-worker/result", read({ id, worker, changes }));
   const ready = await createBuilds(options).user("GET", "/api/build");
   assert.equal(ready.job.state, "review");
-  assert.equal(ready.job.changes[0].path, "public/app.css");
+  assert.deepEqual(ready.job.changes, changes);
+  assert.equal(ready.job.check.status, "passed");
   await resumed.user("POST", "/api/build/discard", { id });
   assert.equal((await resumed.user("GET", "/api/build")).job.state, "discarded");
 });
@@ -45,12 +58,6 @@ test("deployment requires successful CI and merges only the reviewed GitHub comm
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const token = "x".repeat(43);
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
-  class RequestError extends Error {
-    constructor(status, message) {
-      super(message);
-      this.status = status;
-    }
-  }
   const build = createBuilds({
     token, file: join(folder, "state.json"), RequestError,
     githubApp: { appId: "123", installationId: "456", privateKey },
@@ -67,7 +74,6 @@ test("deployment requires successful CI and merges only the reviewed GitHub comm
     const { pathname, searchParams } = new URL(url);
     const respond = (data) => Response.json(data);
     if (pathname.endsWith("/commits/main")) return respond({ sha: "base", commit: { tree: { sha: "tree" } } });
-    if (pathname.includes("/contents/")) return respond({ size: 6, encoding: "base64", content: "c291cmNl" });
     if (pathname.endsWith("/access_tokens")) return respond({ token: "installation" });
     if (pathname.includes("/git/ref/heads/")) return new Response(null, { status: 404 });
     if (pathname.endsWith("/git/trees")) return respond({ sha: "proposed-tree" });
@@ -88,9 +94,12 @@ test("deployment requires successful CI and merges only the reviewed GitHub comm
   const { id } = await build.user("POST", "/api/build", { task: "Update the button" });
   const worker = "f".repeat(32);
   const auth = { method: "POST", headers: { authorization: `Bearer ${token}` } };
-  await build.worker(auth, "/build-worker/poll", async () => ({ worker }));
+  await build.worker(auth, "/build-worker/poll", async () => ({ worker, protocol: 2 }));
+  await build.worker(auth, "/build-worker/progress", async () => ({
+    id, worker, stage: "testing", check: { attempt: 1, status: "passed", output: "All tests passed." },
+  }));
   await build.worker(auth, "/build-worker/result", async () => ({
-    id, worker, changes: [{ path: "public/app.css", content: "body { color: blue; }" }],
+    id, worker, changes: [{ path: "public/app.css", content: "body { color: blue; }", mode: "100644" }],
   }));
   await assert.rejects(build.user("POST", "/api/build/deploy", { id }), /unavailable/);
   await build.user("POST", "/api/build/publish", { id });

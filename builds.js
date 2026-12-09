@@ -1,9 +1,10 @@
 import { createSign, randomUUID, timingSafeEqual } from "node:crypto";
 import { dirname } from "node:path";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { maxTestAttempts, maxTestOutput, validChanges, workerProtocol } from "./build-protocol.js";
 
 const repo = "MilakTheEngineer/Kaia";
-const editable = ["public/index.html", "public/app.css", "public/app.js"];
+const legacyFiles = ["public/index.html", "public/app.css", "public/app.js"];
 const ttl = 20 * 60_000;
 
 async function github(path, { token, method = "GET", data } = {}) {
@@ -58,13 +59,13 @@ export function createBuilds({ token, file, githubApp, RequestError }) {
     const existing = await github(branchPath, { token });
     if (existing.status !== 200 && existing.status !== 404) throw Error("GitHub could not check the feature branch.");
     const tree = await github("/git/trees", { token, method: "POST", data: {
-      base_tree: job.tree, tree: job.changes.map(({ path, content }) => ({ path, content, type: "blob", mode: "100644" })),
+      base_tree: job.tree, tree: job.changes.map(({ path, content, mode = "100644" }) => ({ path, content, type: "blob", mode })),
     } });
     if (!tree.data?.sha) throw Error("GitHub could not create the patch tree.");
     let head = existing.data?.object?.sha;
     if (existing.status === 404) {
       const commit = await github("/git/commits", { token, method: "POST", data: {
-        message: "Propose Kaia UI improvement", parents: [job.base], tree: tree.data.sha,
+        message: "Propose Kaia change", parents: [job.base], tree: tree.data.sha,
       } });
       if (!commit.data?.sha) throw Error("GitHub could not commit the patch.");
       const ref = await github("/git/refs", { token, method: "POST", data: { ref: `refs/heads/${branch}`, sha: commit.data.sha } });
@@ -81,7 +82,7 @@ export function createBuilds({ token, file, githubApp, RequestError }) {
     const prs = await github(`/pulls?${query}`, { token });
     if (!Array.isArray(prs.data)) throw Error("GitHub could not look up the pull request.");
     const pr = prs.data[0] ?? (await github("/pulls", { token, method: "POST", data: {
-      draft: false, title: "Kaia UI improvement", head: branch, base: "main",
+      draft: false, title: job.task.split(/\r?\n/, 1)[0].slice(0, 120), head: branch, base: "main",
       body: "Proposed by Kaia. Review the patch and CI results before merging.",
     } })).data;
     if (!pr?.html_url || !Number.isSafeInteger(pr.number) || pr.head?.sha !== head) {
@@ -126,17 +127,12 @@ export function createBuilds({ token, file, githubApp, RequestError }) {
           throw new RequestError(409, "Finish or discard the current build first.");
         }
         const task = typeof body.task === "string" ? body.task.trim() : "";
-        if (!task || task.length > 1200) throw new RequestError(400, "Describe a UI change in 1–1200 characters.");
+        if (!task || task.length > 1200) throw new RequestError(400, "Describe a change in 1–1200 characters.");
         creating = true;
         try {
           const head = (await github("/commits/main")).data;
           if (!head?.sha || !head.commit?.tree?.sha) throw Error("GitHub could not resolve main.");
-          const sources = await Promise.all(editable.map(async (path) => {
-            const entry = (await github(`/contents/${path}?ref=${head.sha}`)).data;
-            if (entry?.encoding !== "base64" || entry.size > 22_000) throw Error("A source file is unavailable or too large.");
-            return { path, content: Buffer.from(entry.content, "base64").toString("utf8") };
-          }));
-          save({ id: randomUUID(), task, state: "queued", expires: Date.now() + ttl, base: head.sha, tree: head.commit.tree.sha, sources });
+          save({ id: randomUUID(), task, state: "queued", expires: Date.now() + ttl, base: head.sha, tree: head.commit.tree.sha });
           return { id: job.id };
         } finally { creating = false; }
       }
@@ -188,22 +184,50 @@ export function createBuilds({ token, file, githubApp, RequestError }) {
       refresh();
       if (path === "/build-worker/poll") {
         if (!job || (job.state !== "queued" && !(job.state === "running" && job.worker === body.worker))) return { job: null };
-        if (job.state === "queued") save({ ...job, worker: body.worker, state: "running" });
-        return { job: { id: job.id, task: job.task, sources: job.sources } };
+        if (body.protocol !== workerProtocol && !job.sources) return { job: null };
+        if (job.state === "queued") {
+          const { sources, ...record } = job;
+          save({ ...record, ...(body.protocol !== workerProtocol && { sources }),
+            worker: body.worker, state: "running", expires: Date.now() + ttl });
+        }
+        const { id, task, base, tree, sources } = job;
+        return { job: sources ? { id, task, sources } : { id, task, base, tree } };
       }
-      if (path !== "/build-worker/result" || job?.id !== body.id || job.worker !== body.worker) throw new RequestError(404, "Build not found.");
+      if (!["/build-worker/progress", "/build-worker/result"].includes(path) ||
+          !job || job.id !== body.id || job.worker !== body.worker) throw new RequestError(404, "Build not found.");
+      if (path === "/build-worker/progress") {
+        if (job.state !== "running" || job.sources) throw new RequestError(409, "Build is no longer running.");
+        if (!["checkout", "editing", "testing", "repairing"].includes(body.stage) ||
+            (body.check && (!Number.isInteger(body.check.attempt) || body.check.attempt < 1 || body.check.attempt > maxTestAttempts ||
+              !["running", "passed", "failed", "unavailable"].includes(body.check.status) ||
+              typeof body.check.output !== "string" || body.check.output.length > maxTestOutput))) {
+          throw new RequestError(400, "Invalid build progress.");
+        }
+        const check = body.check && { attempt: body.check.attempt, status: body.check.status, output: body.check.output };
+        save({ ...job, stage: body.stage, check: check || job.check, expires: Date.now() + ttl });
+        return { received: true };
+      }
       if (["review", "error", "published", "merged"].includes(job.state)) return { received: true };
       if (job.state !== "running") throw new RequestError(409, "Build is no longer running.");
       if (body.error === true) {
-        save({ ...job, state: "error", error: "The worker could not produce a valid UI patch." });
+        const error = ({
+          checkout: "The coding worker could not check out the requested commit.",
+          editing: "The coding worker could not produce a valid patch.",
+          testing: "The isolated test runner could not complete the checks.",
+          failed: "Tests still fail after repair attempts. See the test output.",
+        })[body.reason] ?? "The coding worker could not complete the build.";
+        save({ ...job, state: "error", error });
         return { received: true };
       }
-      if (!Array.isArray(body.changes) || body.changes.length < 1 || body.changes.length > 3 ||
-          new Set(body.changes.map(x => x?.path)).size !== body.changes.length ||
-          body.changes.some(x => !editable.includes(x?.path) || typeof x.content !== "string" || !x.content.trim() || x.content.length > 22000)) {
-        throw new RequestError(400, "Invalid UI patch.");
+      const changes = Array.isArray(body.changes) && body.changes.map((entry) => ({
+        path: entry?.path, content: entry?.content, mode: job.sources ? "100644" : entry?.mode,
+      }));
+      if (!validChanges(changes) || (job.sources
+        ? changes.some(({ path }) => !legacyFiles.includes(path) || !job.sources.some((source) => source.path === path))
+        : job.check?.status !== "passed")) {
+        throw new RequestError(400, "Submit a valid patch after the local checks pass.");
       }
-      save({ ...job, state: "review", changes: body.changes.map(({path,content})=>({path,content})) });
+      save({ ...job, state: "review", changes });
       return { received: true };
     },
   };
