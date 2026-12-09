@@ -61,7 +61,10 @@
     min-height: 64px; padding: 12px clamp(15px, 3vw, 29px); border-bottom: 1px solid var(--home-border);
   }
   #home-ai .home-top h2 { font-size: 15px; font-weight: 690; overflow-wrap: anywhere; }
+  #home-ai .home-top-controls { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px 12px; margin-inline-start: auto; }
   #home-ai .home-picker { display: flex; align-items: center; gap: 6px; }
+  #home-ai .home-version { color: var(--home-muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #home-ai .home-signin > .home-version { position: absolute; inset-block-start: 14px; inset-inline-end: 18px; }
   #home-ai .home-flow {
     display: flex; flex: 1; flex-direction: column; gap: 23px; width: 100%; max-width: 650px;
     padding: 27px clamp(15px, 4vw, 34px) 22px; margin: 0 auto;
@@ -113,7 +116,7 @@
     border-radius: 8px; background: var(--home-canvas);
   }
   #home-ai input::placeholder { color: var(--home-muted); }
-  #home-ai .home-signin { display: grid; place-items: center; padding: 26px 16px; min-height: 488px; }
+  #home-ai .home-signin { position: relative; display: grid; place-items: center; padding: 40px 16px 16px; min-height: 488px; }
   #home-ai .home-signin form { width: min(100%, 335px); display: grid; gap: 14px; }
   #home-ai .home-signin h2 { font-size: 24px; letter-spacing: -.035em; }
   #home-ai .home-signin label { display: grid; gap: 5px; }

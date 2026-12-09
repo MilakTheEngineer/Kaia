@@ -26,7 +26,8 @@ async function start(t, options) {
     const response = await fetch(`${origin}${path}`, data === undefined
       ? { headers: extraHeaders }
       : { method: "POST", headers: { "content-type": "application/json", ...extraHeaders }, body: JSON.stringify(data) });
-    return { status: response.status, data: await response.json(), headers: response.headers };
+    const isJson = response.headers.get("content-type")?.startsWith("application/json");
+    return { status: response.status, data: await (isJson ? response.json() : response.text()), headers: response.headers };
   };
 }
 
@@ -37,6 +38,30 @@ async function logIn(request) {
   assert.match(token, /HttpOnly; SameSite=Strict/);
   return { cookie: token.split(";")[0] };
 }
+
+test("the app displays the next release version on each new commit and keeps it on restart or rollback", async (t) => {
+  const deploymentVolume = mkdtempSync(join(tmpdir(), "kaia-versions-"));
+  t.after(() => rmSync(deploymentVolume, { recursive: true, force: true }));
+  const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  const [major, minor, patch] = version.split(".").map(Number);
+  const first = "a".repeat(40);
+  const second = "b".repeat(40);
+  const third = "c".repeat(40);
+
+  async function expectVersion(deploymentCommit, number) {
+    const request = await start(t, { deploymentCommit, deploymentVolume });
+    const response = await request("/");
+    assert.equal(response.status, 200);
+    const labels = Array.from(response.data.matchAll(/class="home-version"[^>]*>([^<]+)</g), (match) => match[1]);
+    assert.deepEqual(labels, Array(3).fill(`v${major}.${minor}.${number}`));
+  }
+
+  await expectVersion(first, patch + 1);
+  await expectVersion(first, patch + 1);
+  await expectVersion(second, patch + 2);
+  await expectVersion(first, patch + 1);
+  await expectVersion(third, patch + 3);
+});
 
 test("credentials, model validation, and origin checks protect the home PC", async (t) => {
   assert.throws(() => createServer({ passwordHash }), /BRIDGE_TOKEN/);

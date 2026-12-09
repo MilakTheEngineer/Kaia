@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { createBuilds } from "./builds.js";
 import { maxBuildResultBytes } from "./build-protocol.js";
+import { releaseVersion } from "./release-version.js";
 
 const derive = promisify(scrypt);
 const hashFormat = /^[0-9a-f]{32}:[0-9a-f]{128}$/;
@@ -98,6 +99,8 @@ export function createServer({
   initialHash = process.env.KAIA_ACCOUNT_INITIAL_HASH,
   bridgeToken = process.env.BRIDGE_TOKEN,
   secure = process.env.NODE_ENV === "production",
+  deploymentCommit = process.env.RAILWAY_GIT_COMMIT_SHA,
+  deploymentVolume = process.env.RAILWAY_VOLUME_MOUNT_PATH,
 } = {}) {
   const email = normalizeEmail(accountEmail);
   const emailLogin = Boolean(accountEmail || accountFile || initialHash);
@@ -133,6 +136,8 @@ export function createServer({
   const githubApp = process.env.KAIA_GITHUB_APP_ID && process.env.KAIA_GITHUB_INSTALLATION_ID && process.env.KAIA_GITHUB_PRIVATE_KEY
     ? { appId: process.env.KAIA_GITHUB_APP_ID, installationId: process.env.KAIA_GITHUB_INSTALLATION_ID, privateKey: process.env.KAIA_GITHUB_PRIVATE_KEY } : null;
   const builds = createBuilds({ token: process.env.KAIA_BUILD_TOKEN, file: process.env.KAIA_BUILD_FILE, githubApp, RequestError });
+  const version = releaseVersion(deploymentCommit, deploymentVolume);
+  const html = files.get("/")[1].toString("utf8").replaceAll("{{KAIA_VERSION}}", `v${version}`);
 
   function cookie(value, age) {
     return `${cookieName}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${secure ? "; Secure" : ""}`;
@@ -305,7 +310,7 @@ export function createServer({
       if (method === "GET" && files.has(path)) {
         const [type, body] = files.get(path);
         res.writeHead(200, { "Content-Type": type });
-        return res.end(body);
+        return res.end(path === "/" ? html : body);
       }
       if (path.startsWith("/bridge/")) return await bridge(req, res, path, now);
       if (builds && path.startsWith("/build-worker/")) {

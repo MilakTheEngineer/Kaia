@@ -11,6 +11,7 @@
 <body>
   <div id="home-ai" aria-label="Kaia">
     <main class="home-signin" data-screen="signin">
+      <span class="home-version" aria-label="Kaia version {{KAIA_VERSION}}">{{KAIA_VERSION}}</span>
       <form data-login>
         <div class="home-brand">
           <span class="home-mark" aria-hidden="true">
@@ -27,6 +28,7 @@
     </main>
 
     <main class="home-signin" data-screen="password" hidden>
+      <span class="home-version" aria-label="Kaia version {{KAIA_VERSION}}">{{KAIA_VERSION}}</span>
       <form data-password-form>
         <h1>Change password</h1>
         <p data-password-required hidden>Choose a new password to finish signing in.</p>
@@ -64,8 +66,11 @@
       <main class="home-main" aria-labelledby="home-chat-title">
         <header class="home-top">
           <h1 id="home-chat-title">New chat</h1>
-          <label class="home-picker"><span class="home-caption">Model</span><select data-model></select></label>
-          <button type="button" data-build-changes-toggle aria-controls="kaia-changes" aria-expanded="false" hidden>Changes</button>
+          <div class="home-top-controls">
+            <label class="home-picker"><span class="home-caption">Model</span><select data-model></select></label>
+            <button type="button" data-build-changes-toggle aria-controls="kaia-changes" aria-expanded="false" hidden>Changes</button>
+            <span class="home-version" aria-label="Kaia version {{KAIA_VERSION}}">{{KAIA_VERSION}}</span>
+          </div>
         </header>
         <p data-account-status role="status" hidden></p>
         <div class="home-flow">
