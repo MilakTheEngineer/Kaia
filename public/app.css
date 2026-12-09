@@ -67,6 +67,10 @@
     padding: 27px clamp(15px, 4vw, 34px) 22px; margin: 0 auto;
   }
   #home-ai .home-messages { display: flex; flex: 1; flex-direction: column; align-items: flex-start; gap: 19px; }
+  #home-ai [data-build-checks] pre {
+    max-height: 18rem; overflow: auto; padding: 12px; border-radius: 8px;
+    background: var(--home-soft); white-space: pre-wrap; overflow-wrap: anywhere;
+  }
   #home-ai .home-message { max-width: 100%; overflow-wrap: anywhere; white-space: pre-wrap; }
   #home-ai .home-message[data-role="user"] {
     align-self: flex-end; max-width: 88%; padding: 11px 14px; background: var(--home-soft); border-radius: 14px 14px 4px 14px;

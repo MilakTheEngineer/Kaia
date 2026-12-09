@@ -30,6 +30,14 @@ Run `powershell -NoProfile -ExecutionPolicy RemoteSigned -File .\bridge.ps1`. Th
 
 Attach a writable volume and set `KAIA_BUILD_FILE` to a separate file path on it, such as `/data/build.json`. Set `KAIA_BUILD_TOKEN` to a distinct, random 32-byte base64url secret. The Build tab appears after sign-in when both variables are present. Use one app replica.
 
-On the HP, run build-worker.ps1 with -ConfigPath pointing to a local JSON file holding server (the HTTPS preview origin), token (the matching build token), workspace (an existing dedicated local folder), and node (an absolute Node.exe path). Run local Ollama on port 11436 first. The worker uses a separate copy per job, accepts only the three browser source files, and checks JavaScript syntax without executing generated code. GitHub CI runs the full test suite and builds the app image.
+On Tauariki, clone the Kaia repository and create a separate directory for worktrees. Start Ollama on port 11436. Start Docker in Linux container mode and provision the test image with `docker pull node:24-bookworm`. The worker can fetch missing commits from the clone's `origin`.
+
+Run `powershell -NoProfile -ExecutionPolicy RemoteSigned -File .\build-worker.ps1 -ConfigPath C:\path\to\build.local.json` with Node.js 22 or later. Keep the JSON file outside the checkout and worktree directory. It contains `server` (the Kaia HTTPS origin), `token` (the build token), `repo` (the clone's absolute path), `workspace` (the worktree directory's absolute path), and `node` (the absolute path to Node.exe). Git and Docker use PATH by default. Set `git` or `docker` to their executable paths if needed.
+
+Each build starts from the commit recorded when you submit the request. Kaia reads `AGENTS.md`, searches the worktree, and edits or creates files. The GitHub App's existing permissions cover source, tests, and configuration outside GitHub Actions workflow files.
+
+Kaia runs `node --check public/app.js && node --test` in a Linux container using a read-only copy of the job's files. The container has no external network and receives no worker credentials or Git metadata. Kaia can make two repairs after the initial test run. Build shows the latest test result and opens the patch for review after checks pass. GitHub CI still tests the pull request and builds the app image.
+
+When upgrading, finish any open build, stop the old coding worker, deploy the new service, and then start the updated worker with the new configuration. New builds wait for a worktree-capable worker.
 
 Install a GitHub App restricted to MilakTheEngineer/Kaia with Contents and Pull requests write access. Set `KAIA_GITHUB_APP_ID`, `KAIA_GITHUB_INSTALLATION_ID` and `KAIA_GITHUB_PRIVATE_KEY` in Railway. In Build, review the proposed files, then select **Open pull request** to start GitHub CI. Select **Deploy change** after CI passes to merge the reviewed commit into `main`. Railway deploys from its existing GitHub connection. Use the pull request and Railway deployment history to check rollout status. The web app continues to accept the earlier chat bridge protocol.

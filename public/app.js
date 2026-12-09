@@ -40,6 +40,7 @@ const chatPanel = compose.closest(".home-flow");
 const buildForm = root.querySelector("[data-build-form]");
 const buildState = root.querySelector("[data-build-state]");
 const buildError = root.querySelector("[data-build-error]");
+const buildChecks = root.querySelector("[data-build-checks]");
 const buildFiles = root.querySelector("[data-build-files]");
 const buildPublish = root.querySelector("[data-build-publish]");
 const buildDeploy = root.querySelector("[data-build-deploy]");
@@ -51,19 +52,32 @@ async function refreshBuild() {
   buildButton.hidden = !state.enabled;
   if (buildPanel.hidden) return;
   const job = state.job;
-  const fingerprint = JSON.stringify([job?.id, job?.state, state.canPublish]);
+  const fingerprint = JSON.stringify([job?.id, job?.state, job?.stage, job?.check, state.canPublish]);
   if (fingerprint === buildPanel.dataset.fingerprint) return;
   buildPanel.dataset.fingerprint = fingerprint;
+  if (currentBuild !== job?.id) buildChecks.open = false;
   currentBuild = job?.id;
   const openPullRequest = job?.state === "published" && Boolean(job.number);
   buildForm.hidden = ["queued", "running", "review"].includes(job?.state) || openPullRequest;
+  const activity = ({
+    checkout: "Preparing the worktree…", editing: "Inspecting files and editing…",
+    testing: "Running checks…", repairing: "Fixing failed checks…",
+  })[job?.stage];
   buildState.textContent = ({
-    queued: "Waiting for the coding worker…", running: "Kaia is drafting the change…",
-    review: state.canPublish ? "Review the patch, then send it to GitHub for testing." : "Patch ready for review. Connect the Kaia GitHub App to publish it.",
+    queued: "Waiting for the coding worker…", running: activity ?? "Kaia is preparing the change…",
+    review: state.canPublish ? "Review the patch, then open a pull request." : "Patch ready for review. Connect the Kaia GitHub App to publish it.",
     published: openPullRequest ? "Pull request opened. Deploy change is available after GitHub tests pass." : "Draft pull request opened.",
     merged: "Merged to main. Railway will deploy it automatically.",
     error: job?.error,
   })[job?.state] ?? "";
+  buildChecks.hidden = !job?.check;
+  if (job?.check) {
+    const { status, attempt, output } = job.check;
+    const label = ({ running: "Tests running", passed: "Tests passed", failed: "Tests failed", unavailable: "Tests unavailable" })[status];
+    buildChecks.querySelector("summary").textContent = `${label} · Attempt ${attempt}`;
+    buildChecks.querySelector("pre").textContent = `node --check public/app.js && node --test${output ? `\n\n${output}` : ""}`;
+    if (job.state === "error") buildChecks.open = true;
+  }
   buildFiles.replaceChildren();
   for (const { path, content } of job?.changes ?? []) {
     const detail = document.createElement("details");
