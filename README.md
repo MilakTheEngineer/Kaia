@@ -12,6 +12,8 @@ Both hash variables use `saltHex:hashHex` format. Use a random 16-byte salt and 
 
 Run `npm test` for the server tests. Start the service with `npm start`. It listens on Railway's `PORT` variable or port 8080 locally. Use one replica because sign-ins and in-flight requests are kept in memory. Chats are stored in the signed-in browser tab and are cleared on sign-out.
 
+Kaia shows its release version in the top-right corner. On Railway, the app records each new Git commit on its persistent volume and increments the patch number. Restarting a release or restoring a previously deployed commit shows that commit's existing version.
+
 ## Windows bridge
 
 Create `bridge.local.json` next to `bridge.ps1` with these settings. Keep it on the home PC.
