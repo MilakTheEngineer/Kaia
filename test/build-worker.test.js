@@ -54,6 +54,16 @@ test("Kaia finds a server file, adds a regression test, and repairs the failure 
     { action: "edit", edits: [{ path: "server.mjs", find: "'hi'", replace: "'hello'" }] },
   ];
   const states = [];
+  const check = process.env.KAIA_DOCKER_TEST === "1" ? runChecks : async (worktree) => {
+    const snapshot = join(worktree.parent, `snapshot-${states.length}`);
+    await worktree.snapshot(snapshot);
+    const env = { ...process.env, KAIA_DOCKER_TEST: "1" };
+    delete env.NODE_TEST_CONTEXT;
+    const child = spawnSync(process.execPath, ["--test"], {
+      cwd: snapshot, encoding: "utf8", env,
+    });
+    return { status: child.status === 0 ? "passed" : "failed", output: child.stdout + child.stderr };
+  };
   const result = await runBuild({ base, tree, task: "Change the greeting to hello." }, { repo, workspace }, {
     async report(stage, check) {
       states.push([stage, check?.status]);
@@ -70,21 +80,44 @@ test("Kaia finds a server file, adds a regression test, and repairs the failure 
       }
       return responses.shift();
     },
-    check: process.env.KAIA_DOCKER_TEST === "1" ? runChecks : async (worktree) => {
-      const snapshot = join(worktree.parent, `snapshot-${states.length}`);
-      await worktree.snapshot(snapshot);
-      const env = { ...process.env, KAIA_DOCKER_TEST: "1" };
-      delete env.NODE_TEST_CONTEXT;
-      const child = spawnSync(process.execPath, ["--test"], {
-        cwd: snapshot, encoding: "utf8", env,
-      });
-      return { status: child.status === 0 ? "passed" : "failed", output: child.stdout + child.stderr };
-    },
+    check,
   });
   assert.deepEqual(states.filter(([, check]) => check), [
     ["testing", "running"], ["testing", "failed"], ["testing", "running"], ["testing", "passed"],
   ], JSON.stringify(result));
   assert.deepEqual(result.changes.map(({ path }) => path), ["server.mjs", "test/greeting.test.mjs"]);
+  assert.match(result.diffs[0].patch, /-\s*export const greeting = 'hi';/);
+  assert.match(result.diffs[0].patch, /\+\s*export const greeting = 'hello';/);
+  assert.match(result.diffs[1].patch, /new file mode/);
+
+  const firstFollowup = { id: "first", text: "Change the greeting to goodbye." };
+  const newest = { id: "newest", text: "Use hey instead." };
+  let responseStarted = false;
+  const revised = await runBuild({ base, tree, task: "Change the greeting.", draft: result.changes, followups: [firstFollowup] },
+    { repo, workspace }, {
+      async report() {
+        return { followups: responseStarted ? [firstFollowup, newest] : [firstFollowup] };
+      },
+      async ask({ followups, changedPaths }) {
+        assert.deepEqual(changedPaths, ["server.mjs", "test/greeting.test.mjs"]);
+        if (!responseStarted) {
+          responseStarted = true;
+          return { action: "edit", edits: [{ path: "server.mjs", find: "'hello'", replace: "'goodbye'" }] };
+        }
+        assert.equal(followups.at(-1), newest.text);
+        return { action: "edit", edits: [
+          { path: "server.mjs", find: "'hello'", replace: "'hey'" },
+          { path: "test/greeting.test.mjs", find: "'hello'", replace: "'hey'" },
+        ] };
+      },
+      check: async (worktree, docker) => {
+        assert.match(await worktree.read("server.mjs"), /'hey'/);
+        return check(worktree, docker);
+      },
+    });
+  assert.equal(revised.revision, 2);
+  assert.match(revised.diffs[0].patch, /\+\s*export const greeting = 'hey';/);
+  assert.doesNotMatch(revised.diffs[0].patch, /goodbye/);
   assert.equal(await readFile(join(repo, "server.mjs"), "utf8"), "export const greeting = 'uncommitted';\n");
   assert.deepEqual(await readdir(workspace), []);
   assert.equal(git("worktree", "list", "--porcelain").match(/^worktree /gm).length, 1);

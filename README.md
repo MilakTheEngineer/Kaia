@@ -36,8 +36,10 @@ Run `powershell -NoProfile -ExecutionPolicy RemoteSigned -File .\build-worker.ps
 
 Each build starts from the commit recorded when you submit the request. Kaia reads `AGENTS.md`, searches the worktree, and edits or creates files. The GitHub App's existing permissions cover source, tests, and configuration outside GitHub Actions workflow files.
 
-Kaia runs `node --check public/app.js && node --test` in a Linux container using a read-only copy of the job's files. The container has no external network and receives no worker credentials or Git metadata. Kaia can make two repairs after the initial test run. Build shows the latest test result and opens the patch for review after checks pass. GitHub CI still tests the pull request and builds the app image.
+Kaia runs `node --check public/app.js && node --test` in a Linux container using a read-only copy of the job's files. The container has no external network and receives no worker credentials or Git metadata. Kaia can make two repairs after the initial test run. Build shows each test attempt for the current instructions and opens the patch for review after checks pass. GitHub CI still tests the pull request and builds the app image.
 
-When upgrading, finish any open build, stop the old coding worker, deploy the new service, and then start the updated worker with the new configuration. New builds wait for a worktree-capable worker.
+Use **Build** to start a coding chat. Send follow-ups with **Steer** while a build is queued or running. The worker reads them between tool actions and runs tests for the latest instructions. When a patch is ready, open **Changes** for the Git diff. Send a follow-up from the Build chat to revise the draft and run the checks again before opening a pull request.
+
+When upgrading, finish any open build, stop the old coding worker, deploy the new service, and start the matching worker. Builds with follow-ups wait for a worker that can receive them.
 
 Install a GitHub App restricted to MilakTheEngineer/Kaia with Contents and Pull requests write access. Set `KAIA_GITHUB_APP_ID`, `KAIA_GITHUB_INSTALLATION_ID` and `KAIA_GITHUB_PRIVATE_KEY` in Railway. In Build, review the proposed files, then select **Open pull request** to start GitHub CI. Select **Deploy change** after CI passes to merge the reviewed commit into `main`. Railway deploys from its existing GitHub connection. Use the pull request and Railway deployment history to check rollout status. The web app continues to accept the earlier chat bridge protocol.

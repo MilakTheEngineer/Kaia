@@ -34,84 +34,200 @@ let liveReply;
 let statusTimer;
 let buildTimer;
 let currentBuild;
+let buildBusy = false;
+let buildRefresh = 0;
+let lastBuildRefresh = 0;
+let pendingFollowup;
 const buildButton = root.querySelector("[data-build-toggle]");
 const buildPanel = root.querySelector("[data-build-panel]");
 const chatPanel = compose.closest(".home-flow");
 const buildForm = root.querySelector("[data-build-form]");
+const buildInput = buildForm.elements.task;
+const buildSend = root.querySelector("[data-build-send]");
+const buildMessages = root.querySelector("[data-build-messages]");
 const buildState = root.querySelector("[data-build-state]");
 const buildError = root.querySelector("[data-build-error]");
 const buildChecks = root.querySelector("[data-build-checks]");
+const buildChanges = root.querySelector("[data-build-changes]");
+const buildChangesToggle = root.querySelector("[data-build-changes-toggle]");
+const buildChangesClose = root.querySelector("[data-build-changes-close]");
 const buildFiles = root.querySelector("[data-build-files]");
 const buildPublish = root.querySelector("[data-build-publish]");
 const buildDeploy = root.querySelector("[data-build-deploy]");
 const buildDiscard = root.querySelector("[data-build-discard]");
 const buildLink = root.querySelector("[data-build-link]");
 
+function syncBuildComposer() {
+  const job = currentBuild;
+  const active = ["queued", "running", "review", "published"].includes(job?.state);
+  buildForm.hidden = active && !job.canSteer;
+  buildSend.textContent = active ? (job.state === "review" ? "Send" : "Steer") : "Start build";
+  buildInput.placeholder = active ? "Send a follow-up to Kaia" : "What should Kaia change?";
+  buildInput.disabled = buildBusy;
+  buildSend.disabled = buildBusy || !buildInput.value.trim();
+  for (const control of [buildPublish, buildDeploy, buildDiscard]) control.disabled = buildBusy;
+}
+
+function renderBuildMessages(job) {
+  const id = job?.id ?? "";
+  if (buildMessages.dataset.job !== id) {
+    buildMessages.dataset.job = id;
+    buildMessages.replaceChildren();
+    if (job?.task) appendMessage({ role: "user", content: job.task }, buildMessages);
+  }
+  const followups = job?.followups ?? [];
+  const drawn = buildMessages.childElementCount - (job?.task ? 1 : 0);
+  for (const { text } of followups.slice(drawn)) appendMessage({ role: "user", content: text }, buildMessages);
+}
+
+function renderBuildChecks(job) {
+  const checks = job?.checks ?? (job?.check ? [job.check] : []);
+  const key = `${job?.id}:${job?.followups?.length ?? 0}`;
+  if (buildChecks.dataset.key !== key) {
+    buildChecks.dataset.key = key;
+    buildChecks.replaceChildren();
+  }
+  buildChecks.hidden = !checks.length;
+  for (const { status, attempt, output } of checks) {
+    const label = ({ running: "Tests running", passed: "Tests passed", failed: "Tests failed", unavailable: "Tests unavailable" })[status];
+    let detail = buildChecks.querySelector(`[data-attempt="${attempt}"]`);
+    if (!detail) {
+      detail = document.createElement("details");
+      detail.dataset.attempt = attempt;
+      detail.append(document.createElement("summary"), document.createElement("pre"));
+      buildChecks.append(detail);
+    }
+    const summary = `${label} · Attempt ${attempt}`;
+    const log = `node --check public/app.js && node --test${output ? `\n\n${output}` : ""}`;
+    if (detail.firstElementChild.textContent !== summary) detail.firstElementChild.textContent = summary;
+    if (detail.lastElementChild.textContent !== log) detail.lastElementChild.textContent = log;
+    if (job.state === "error" && attempt === job.check?.attempt) detail.open = true;
+  }
+}
+
+function toggleBuildChanges(open) {
+  buildChanges.hidden = !open;
+  buildChangesToggle.setAttribute("aria-expanded", String(open));
+}
+
+function renderDiff(code, patch) {
+  const fragment = document.createDocumentFragment();
+  let run = [];
+  let kind;
+  let hunk = false;
+  function appendRun() {
+    if (!run.length) return;
+    const element = document.createElement("span");
+    element.className = "home-diff-line";
+    element.dataset.kind = kind;
+    element.textContent = run.join("").replace(/\n$/, "");
+    fragment.append(element);
+    run = [];
+  }
+  for (const line of patch.match(/[^\n]*\n|[^\n]+$/g) ?? []) {
+    const header = line.startsWith("@@");
+    if (header) hunk = true;
+    const next = header ? "hunk" : ((hunk && { "+": "add", "-": "remove" }[line[0]]) || "context");
+    if (next !== kind) appendRun();
+    kind = next;
+    run.push(line);
+  }
+  appendRun();
+  code.replaceChildren(fragment);
+}
+
+function renderBuildChanges(job) {
+  const files = job?.changes ?? [];
+  const key = `${job?.id}:${job?.followups?.length ?? 0}:${files.length}`;
+  if (buildFiles.dataset.key === key) return;
+  buildFiles.dataset.key = key;
+  buildChangesToggle.hidden = !files.length;
+  if (!files.length) toggleBuildChanges(false);
+  buildFiles.replaceChildren();
+  const diffs = new Map((job?.diffs ?? []).map((file) => [file.path, file]));
+  for (const { path, content } of files) {
+    const detail = document.createElement("details");
+    const heading = document.createElement("summary");
+    const code = document.createElement("pre");
+    code.tabIndex = 0;
+    code.setAttribute("aria-label", path);
+    heading.textContent = path;
+    const diff = diffs.get(path);
+    if (diff) renderDiff(code, diff.patch);
+    else code.textContent = content;
+    detail.append(heading, code);
+    if (diff?.truncated || !diff) {
+      const note = document.createElement("p");
+      note.className = "home-diff-note";
+      note.textContent = diff ? "Diff preview truncated." : "Proposed file contents";
+      detail.append(note);
+    }
+    detail.open = buildFiles.childElementCount === 0;
+    buildFiles.append(detail);
+  }
+}
+
 async function refreshBuild() {
+  const refresh = ++buildRefresh;
   const state = await request("/api/build");
+  if (refresh <= lastBuildRefresh) return;
+  lastBuildRefresh = refresh;
   buildButton.hidden = !state.enabled;
   if (buildPanel.hidden) return;
   const job = state.job;
-  const fingerprint = JSON.stringify([job?.id, job?.state, job?.stage, job?.check, state.canPublish]);
-  if (fingerprint === buildPanel.dataset.fingerprint) return;
-  buildPanel.dataset.fingerprint = fingerprint;
-  if (currentBuild !== job?.id) buildChecks.open = false;
-  currentBuild = job?.id;
+  currentBuild = job;
   const openPullRequest = job?.state === "published" && Boolean(job.number);
-  buildForm.hidden = ["queued", "running", "review"].includes(job?.state) || openPullRequest;
   const activity = ({
     checkout: "Preparing the worktree…", editing: "Inspecting files and editing…",
     testing: "Running checks…", repairing: "Fixing failed checks…",
   })[job?.stage];
-  buildState.textContent = ({
+  const message = ({
     queued: "Waiting for the coding worker…", running: activity ?? "Kaia is preparing the change…",
-    review: state.canPublish ? "Review the patch, then open a pull request." : "Patch ready for review. Connect the Kaia GitHub App to publish it.",
+    review: "Patch ready for review.",
     published: openPullRequest ? "Pull request opened. Deploy change is available after GitHub tests pass." : "Draft pull request opened.",
     merged: "Merged to main. Railway will deploy it automatically.",
+    discarded: "Build discarded.",
     error: job?.error,
   })[job?.state] ?? "";
-  buildChecks.hidden = !job?.check;
-  if (job?.check) {
-    const { status, attempt, output } = job.check;
-    const label = ({ running: "Tests running", passed: "Tests passed", failed: "Tests failed", unavailable: "Tests unavailable" })[status];
-    buildChecks.querySelector("summary").textContent = `${label} · Attempt ${attempt}`;
-    buildChecks.querySelector("pre").textContent = `node --check public/app.js && node --test${output ? `\n\n${output}` : ""}`;
-    if (job.state === "error") buildChecks.open = true;
-  }
-  buildFiles.replaceChildren();
-  for (const { path, content } of job?.changes ?? []) {
-    const detail = document.createElement("details");
-    const heading = document.createElement("summary");
-    heading.textContent = path;
-    const code = document.createElement("pre");
-    code.textContent = content;
-    detail.append(heading, code);
-    buildFiles.append(detail);
-  }
+  if (buildState.textContent !== message) buildState.textContent = message;
+  renderBuildMessages(job);
+  renderBuildChecks(job);
+  renderBuildChanges(job);
   buildPublish.hidden = job?.state !== "review" || !state.canPublish;
   buildDeploy.hidden = !openPullRequest || !state.canPublish;
   buildDiscard.hidden = !["queued", "running", "review"].includes(job?.state) && !(openPullRequest && state.canPublish);
   buildDiscard.textContent = openPullRequest ? "Close pull request" : "Discard build";
   buildLink.hidden = !job?.url || !job.url.startsWith("https://github.com/MilakTheEngineer/Kaia/pull/");
   if (!buildLink.hidden) buildLink.href = job.url;
+  syncBuildComposer();
 }
 
 function closeBuild() {
   clearInterval(buildTimer);
   buildPanel.hidden = true;
   chatPanel.hidden = false;
+  title.textContent = active.title;
+  model.parentElement.hidden = false;
+  buildChangesToggle.hidden = true;
+  toggleBuildChanges(false);
   buildButton.textContent = "Build";
 }
 
 async function buildAction(path, body) {
+  if (buildBusy) return false;
+  buildBusy = true;
+  syncBuildComposer();
   alertAt(buildError);
   try {
     await request(path, body);
-    await refreshBuild();
+    await refreshBuild().catch((error) => alertAt(buildError, error.message));
     return true;
   } catch (error) {
     alertAt(buildError, error.message);
     return false;
+  } finally {
+    buildBusy = false;
+    syncBuildComposer();
   }
 }
 
@@ -119,18 +235,60 @@ buildButton.addEventListener("click", async () => {
   if (!buildPanel.hidden) return closeBuild();
   buildPanel.hidden = false;
   chatPanel.hidden = true;
+  buildForm.hidden = true;
+  title.textContent = "Build";
+  model.parentElement.hidden = true;
+  buildChangesToggle.hidden = !currentBuild?.changes?.length;
   buildButton.textContent = "Chat";
   const refresh = () => refreshBuild().catch((error) => alertAt(buildError, error.message));
   await refresh();
-  if (!buildPanel.hidden) buildTimer = setInterval(refresh, 2500);
+  if (!buildPanel.hidden) {
+    buildTimer = setInterval(refresh, 2500);
+    if (!buildForm.hidden) buildInput.focus();
+  }
 });
 buildForm.addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (await buildAction("/api/build", { task: buildForm.elements.task.value })) buildForm.reset();
+  if (buildSend.disabled || buildForm.hidden) return;
+  const text = buildInput.value.trim();
+  let success;
+  if (currentBuild?.canSteer) {
+    const id = currentBuild.id;
+    if (pendingFollowup?.id !== id || pendingFollowup?.text !== text) {
+      pendingFollowup = { id, text, messageId: crypto.randomUUID() };
+    }
+    success = await buildAction("/api/build/steer", pendingFollowup);
+  } else {
+    success = await buildAction("/api/build", { task: text });
+  }
+  if (success) {
+    pendingFollowup = undefined;
+    buildInput.value = "";
+    syncBuildComposer();
+    if (!buildPanel.hidden && !buildForm.hidden) buildInput.focus();
+  }
 });
-buildPublish.addEventListener("click", () => buildAction("/api/build/publish", { id: currentBuild }));
-buildDeploy.addEventListener("click", () => buildAction("/api/build/deploy", { id: currentBuild }));
-buildDiscard.addEventListener("click", () => buildAction("/api/build/discard", { id: currentBuild }));
+buildInput.addEventListener("input", syncBuildComposer);
+buildInput.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    if (!buildSend.disabled) buildForm.requestSubmit();
+  }
+});
+buildChangesToggle.addEventListener("click", () => {
+  const open = buildChanges.hidden;
+  toggleBuildChanges(open);
+  if (open) buildChangesClose.focus();
+});
+buildChangesClose.addEventListener("click", () => {
+  toggleBuildChanges(false);
+  buildChangesToggle.focus();
+});
+buildPublish.addEventListener("click", () => buildAction("/api/build/publish", {
+  id: currentBuild?.id, revision: currentBuild?.followups?.length ?? 0,
+}));
+buildDeploy.addEventListener("click", () => buildAction("/api/build/deploy", { id: currentBuild?.id }));
+buildDiscard.addEventListener("click", () => buildAction("/api/build/discard", { id: currentBuild?.id }));
 
 function alertAt(element, message = "") {
   element.textContent = message;
@@ -265,7 +423,7 @@ async function updateStatus() {
 }
 
 function renderChat() {
-  title.textContent = active.title;
+  if (buildPanel.hidden) title.textContent = active.title;
   historyBlock.hidden = !chats.length;
   history.replaceChildren();
   for (const chat of chats) {
@@ -297,7 +455,7 @@ function renderChat() {
   send.disabled = Boolean(pending) || !prompt.value.trim();
 }
 
-function appendMessage(message) {
+function appendMessage(message, target = transcript) {
   const element = document.createElement("div");
   element.className = "home-message";
   element.dataset.role = message.role;
@@ -310,7 +468,7 @@ function appendMessage(message) {
   const paragraph = document.createElement("p");
   paragraph.textContent = message.content;
   element.append(paragraph);
-  transcript.append(element);
+  target.append(element);
   return paragraph;
 }
 
