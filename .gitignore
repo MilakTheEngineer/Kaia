@@ -2,4 +2,5 @@
 node_modules/
 *.log
 *.local.json
+*.local.json.attachments/
 coverage/

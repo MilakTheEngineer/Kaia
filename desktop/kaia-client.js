@@ -1,0 +1,79 @@
+import { setTimeout as delay } from "node:timers/promises";
+
+export const productionOrigin = "https://local-ai-production-cfd90231.up.railway.app";
+
+const routes = {
+  GET: /^\/api\/(?:session|status|build|projects|conversations\/(?:archived|[\da-f-]{36})|chat\/[A-Za-z0-9_-]{32})$/,
+  POST: /^\/api\/(?:login|logout|account\/password|chat|build(?:\/(?:steer|discard|publish|deploy))?|projects(?:\/[\da-f-]{36}\/(?:settings|sources(?:\/[\da-f-]{36}\/remove)?))?|conversations\/(?:search|[\da-f-]{36}\/(?:archive|unarchive|delete)))$/,
+};
+const retryable = new Set([502, 503, 504]);
+
+export function previewOrigin(value) {
+  if (!value) return productionOrigin;
+  const target = new URL(value);
+  if (target.protocol !== "http:" || target.hostname !== "127.0.0.1" || value !== target.origin) {
+    throw Error("Use a loopback HTTP origin for the desktop preview.");
+  }
+  return target.origin;
+}
+
+export function createKaiaClient(origin = productionOrigin, fetcher = fetch) {
+  let cookie = "";
+  let session = 0;
+
+  async function request(method, path, body) {
+    if (!routes[method]?.test(path)) return { status: 404, data: { error: "Unknown Kaia route." } };
+    const sentCookie = cookie;
+    let response;
+    let data;
+    try {
+      response = await fetcher(new URL(path, origin), {
+        method, redirect: "error", signal: AbortSignal.timeout(12_000),
+        headers: {
+          Accept: "application/json", ...(sentCookie && { Cookie: sentCookie }),
+          ...(method === "POST" && { "Content-Type": "application/json", Origin: origin }),
+        },
+        ...(method === "POST" && { body: JSON.stringify(body) }),
+      });
+      data = await response.json();
+    } catch {
+      return { status: 502, data: { error: "Could not reach Kaia." } };
+    }
+    if (method === "POST" && path === "/api/login" && response.ok) {
+      const value = response.headers.getSetCookie().find((entry) => /^(?:__Host-home-ai|home-ai)=/.test(entry));
+      cookie = value?.match(/^(?:__Host-home-ai|home-ai)=[A-Za-z0-9_-]+(?=;|$)/)?.[0] ?? "";
+      session++;
+    } else if (sentCookie === cookie && ((method === "POST" && path === "/api/logout" && response.ok) ||
+        (response.status === 401 && path !== "/api/login") ||
+        (path === "/api/session" && data.signedIn === false && sentCookie))) {
+      cookie = "";
+      session++;
+    }
+    return { status: response.status, data };
+  }
+
+  return {
+    request,
+    signedIn: () => Boolean(cookie),
+    session: () => session,
+    async ask(model, content, { deadlineMs = 240_000, intervalMs = 1_400 } = {}) {
+      if (!cookie) throw Error("Sign in to Kaia from Chat before asking for a file edit.");
+      const startedIn = session;
+      const queued = await request("POST", "/api/chat", { model, messages: [{ role: "user", content }] });
+      if (queued.status !== 202) throw Error(queued.data.error ?? "Kaia could not start the request.");
+      const deadline = Date.now() + deadlineMs;
+      while (Date.now() < deadline && startedIn === session) {
+        const job = await request("GET", `/api/chat/${queued.data.id}`);
+        if (startedIn !== session) break;
+        if (job.status === 200) {
+          if (job.data.state === "complete") return job.data.reply;
+          if (job.data.state === "error") throw Error(job.data.error ?? "Kaia could not complete the request.");
+        } else if (!retryable.has(job.status)) {
+          throw Error(job.data.error ?? "Kaia could not read the reply.");
+        }
+        await delay(intervalMs);
+      }
+      throw Error(startedIn === session ? "Kaia did not reply in time." : "Sign in again before editing files.");
+    },
+  };
+}

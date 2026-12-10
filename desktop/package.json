@@ -1,0 +1,8 @@
+{
+  "name": "kaia-desktop",
+  "productName": "Kaia Desktop",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "main": "desktop/main.js"
+}

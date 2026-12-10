@@ -152,6 +152,82 @@
   #home-ai textarea::placeholder { color: var(--home-muted); }
   #home-ai .home-compose { align-items: end; }
   #home-ai .home-compose button { min-height: 44px; }
+  #home-ai .home-compose:has(.home-attach:not([hidden])) { grid-template-columns: auto minmax(0, 1fr) auto; }
+  #home-ai .home-attach { position: relative; }
+  #home-ai .home-attach summary {
+    display: grid; place-items: center; min-width: 44px; min-height: 44px; list-style: none; cursor: pointer;
+    border: 1px solid var(--home-border); border-radius: 8px; font-size: 19px;
+  }
+  #home-ai .home-attach summary::-webkit-details-marker { display: none; }
+  #home-ai .home-attach summary:hover { background: var(--home-soft); }
+  #home-ai .home-attach-options {
+    display: grid; gap: 8px; position: absolute; z-index: 2; inset-inline-start: 0; bottom: calc(100% + 6px);
+    width: min(270px, 70vw); padding: 8px; border: 1px solid var(--home-border);
+    border-radius: 10px; background: var(--home-canvas);
+  }
+  #home-ai .home-attachment-list {
+    grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; min-width: 0;
+  }
+  #home-ai .home-message .home-attachment-list { margin-bottom: 8px; }
+  #home-ai .home-attachment-chip {
+    display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0;
+    padding: 3px 8px; border: 1px solid var(--home-border); border-radius: 8px;
+    background: var(--home-canvas); color: var(--home-text); overflow-wrap: anywhere;
+  }
+  #home-ai .home-attachment-chip button { min-height: 30px; padding: 2px 6px; border: 0; }
+  #home-ai .home-search-chats {
+    display: flex; align-items: center; gap: 8px; background: transparent; border-color: transparent;
+  }
+  #home-ai .home-search-chats:hover { background: var(--home-soft); }
+  #home-ai .home-history-row, #home-ai .home-archive-row, #home-ai .home-search-result {
+    display: flex; align-items: center; gap: 6px; min-width: 0;
+  }
+  #home-ai .home-history-row > button, #home-ai .home-search-result > button, #home-ai .home-archive-row > button:first-child {
+    flex: 1; min-width: 0; overflow-wrap: anywhere; text-align: left;
+  }
+  #home-ai .home-chat-options { position: relative; flex: none; }
+  #home-ai .home-chat-options summary {
+    display: grid; place-items: center; min-width: 32px; min-height: 36px; list-style: none; cursor: pointer;
+  }
+  #home-ai .home-chat-options summary::-webkit-details-marker { display: none; }
+  #home-ai .home-chat-menu {
+    display: grid; position: absolute; z-index: 2; inset-inline-end: 0; min-width: max-content; padding: 4px;
+    border: 1px solid var(--home-border); border-radius: 8px; background: var(--home-canvas);
+  }
+  #home-ai .home-chat-menu button { text-align: start; }
+  #home-ai .home-history-dialog { width: min(100% - 32px, 610px); }
+  #home-ai .home-archive-row { flex-wrap: wrap; padding-block: 6px; border-bottom: 1px solid var(--home-border); }
+  #home-ai .home-archive-row > button:first-child { background: transparent; border-color: transparent; }
+  #home-ai .home-danger { background: light-dark(#a32828, #ffb0a7); color: light-dark(white, #380904); }
+  #home-ai .home-danger:hover { filter: brightness(.9); }
+  #home-ai .home-delete-copy { overflow-wrap: anywhere; }
+  #home-ai .home-project-list { display: grid; gap: 4px; }
+  #home-ai .home-project-controls { display: flex; align-items: center; gap: 6px; }
+  #home-ai .home-project-options { position: relative; }
+  #home-ai .home-project-options summary {
+    display: grid; place-items: center; min-width: 36px; min-height: 36px; list-style: none; cursor: pointer;
+    border: 1px solid var(--home-border); border-radius: 8px;
+  }
+  #home-ai .home-project-options summary::-webkit-details-marker { display: none; }
+  #home-ai .home-project-options button {
+    position: absolute; inset-inline-end: 0; top: calc(100% + 4px); z-index: 1; white-space: nowrap;
+  }
+  #home-ai .home-chat-heading button { padding: 0; min-height: 24px; border: 0; color: var(--home-muted); }
+  #home-ai .home-project-chats { border-top: 1px solid var(--home-border); }
+  #home-ai .home-project-chats button { border-bottom-color: var(--home-border); border-radius: 0; }
+  #home-ai .home-dialog {
+    width: min(100% - 32px, 460px); max-height: calc(100dvh - 32px); padding: 24px;
+    border: 1px solid var(--home-border); border-radius: 16px;
+    background: var(--home-canvas); color: var(--home-text);
+  }
+  #home-ai .home-dialog::backdrop { background: rgb(0 0 0 / 45%); }
+  #home-ai .home-dialog form, #home-ai .home-dialog-content { display: grid; gap: 12px; }
+  #home-ai .home-dialog label { display: grid; gap: 4px; }
+  #home-ai .home-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
+  #home-ai .home-sources-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+  #home-ai .home-sources-list li {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; overflow-wrap: anywhere;
+  }
   @media (max-width: 950px) {
     #home-ai .home-build { flex-direction: column; }
     #home-ai .home-build .home-flow, #home-ai .home-changes { flex-basis: auto; }
@@ -160,6 +236,10 @@
   @media (max-width: 550px) {
     #home-ai { margin: 0; border-radius: 0; }
     #home-ai .home-chat { min-height: 100dvh; }
+    #home-ai .home-search-chats, #home-ai .home-history-row { grid-column: 1 / -1; }
+    #home-ai [data-history], #home-ai [data-project-history] { display: grid; }
+    #home-ai .home-projects { grid-column: 1 / -1; }
+    #home-ai .home-project-list { display: flex; flex-wrap: wrap; }
   }
   @media (pointer: coarse) {
     #home-ai textarea { font-size: 16px; }

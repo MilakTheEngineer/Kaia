@@ -17,7 +17,7 @@ const worker = "test_bridge_123456789";
 const prompt = { model, messages: [{ role: "user", content: "Kia ora" }] };
 
 async function start(t, options) {
-  const server = createServer({ passwordHash, bridgeToken, secure: false, ...options });
+  const server = createServer({ passwordHash, bridgeToken, secure: false, projectsFile: null, ...options });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(() => new Promise((resolve) => server.close(resolve)));
@@ -38,6 +38,245 @@ async function logIn(request) {
   assert.match(token, /HttpOnly; SameSite=Strict/);
   return { cookie: token.split(";")[0] };
 }
+
+test("chat search, archive, restore and delete stay consistent on disk and across sessions", async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "kaia-history-"));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const projectsFile = join(folder, "projects.json");
+  const request = await start(t, { projectsFile });
+  const auth = await logIn(request);
+  const api = (path, body) => request(path, body, auth);
+  const bridge = (path, body) => request(`/bridge/${path}`, { worker, ...body }, bridgeHeaders);
+  const history = () => api("/api/projects").then(({ data }) => data.conversations);
+  const find = (query) => api("/api/conversations/search", { query }).then(({ data }) => data.conversations);
+  const archived = () => api("/api/conversations/archived").then(({ data }) => data.conversations);
+  assert.equal((await request("/api/conversations/search", { query: "archive" })).status, 401);
+  assert.equal((await request("/api/conversations/archived")).status, 401);
+  assert.equal((await api("/api/conversations/search", { query: 42 })).status, 400);
+
+  const project = (await api("/api/projects", { name: "Example project", memory: "project-only" })).data;
+  await bridge("poll");
+  async function queue(content, conversationId = null, projectId = project.id) {
+    const response = await api("/api/chat", { model, conversationId, projectId, messages: [{ role: "user", content }] });
+    assert.equal(response.status, 202, response.data.error);
+    assert.equal((await bridge("poll")).data.job.id, response.data.id);
+    return response.data;
+  }
+  const first = await queue("Rimu garden");
+  const id = first.conversationId;
+  const url = `/api/conversations/${id}`;
+  assert.equal((await bridge("result", { id: first.id, reply: "The workshop is on Rātū." })).status, 200);
+  const latest = await queue("Other chat", null, null);
+  assert.equal((await bridge("result", { id: latest.id, reply: "Other answer." })).status, 200);
+  assert.deepEqual((await history()).map((chat) => chat.id), [latest.conversationId, id]);
+  assert.deepEqual((await find("RIMU GARDEN")).map((chat) => chat.id), [id]);
+  assert.deepEqual((await find("on Ra\u0304tu\u0304")).map((chat) => chat.id), [id]);
+  assert.deepEqual(await find("nothing matches"), []);
+
+  const followUp = await queue("Can you remind me?", id);
+  assert.equal((await api(`${url}/archive`, {})).status, 409);
+  assert.equal((await api(`${url}/delete`, {})).status, 409);
+  assert.equal((await bridge("result", { id: followUp.id, reply: "Rātū at three." })).status, 200);
+  assert.equal((await api(`${url}/archive`, {})).status, 200);
+  assert.deepEqual((await history()).map((chat) => chat.id), [latest.conversationId]);
+  assert.deepEqual((await archived()).map((chat) => chat.id), [id]);
+  assert.equal((await find("at three"))[0].archived, true);
+  assert.equal((await api(url)).data.messages.length, 4);
+  const archivedFollowUp = await queue("Which room?", id);
+  assert.equal((await bridge("result", { id: archivedFollowUp.id, reply: "Room four." })).status, 200);
+  assert.equal((await api(`/api/chat/${archivedFollowUp.id}`)).data.archived, true);
+  assert.equal((await find("Room four"))[0].archived, true);
+  assert.deepEqual((await history()).map((chat) => chat.id), [latest.conversationId]);
+
+  assert.equal((await api(`${url}/unarchive`, {})).status, 200);
+  assert.deepEqual((await history()).map((chat) => [chat.id, chat.projectId]), [
+    [id, project.id], [latest.conversationId, null],
+  ]);
+  assert.deepEqual(await archived(), []);
+  assert.equal((await find("Rimu"))[0].archived, false);
+  assert.equal((await api(`${url}/archive`, {})).status, 200);
+  assert.equal((await api(`${url}/delete`, {})).status, 200);
+  assert.equal((await api(url)).status, 404);
+  assert.equal((await api(`${url}/unarchive`, {})).status, 404);
+  assert.equal((await api(`/api/chat/${first.id}`)).status, 404);
+  assert.equal((await api(`/api/chat/${followUp.id}`)).status, 404);
+  assert.equal((await api(`/api/chat/${archivedFollowUp.id}`)).status, 404);
+  assert.deepEqual(await find("Rimu"), []);
+  assert.deepEqual(await find("Rātū"), []);
+  assert.deepEqual(await archived(), []);
+
+  const restarted = await start(t, { projectsFile });
+  const secondAuth = await logIn(restarted);
+  assert.equal((await restarted(url, undefined, secondAuth)).status, 404);
+  assert.equal((await restarted("/api/projects", undefined, secondAuth)).data.conversations.length, 1);
+  assert.deepEqual((await restarted("/api/conversations/search", { query: "Rātū" }, secondAuth)).data.conversations, []);
+});
+
+test("chat attachments validate, reach the model, survive reopening, and stay in their chat", async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "kaia-attachments-"));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const projectsFile = join(folder, "projects.json");
+  const request = await start(t, { projectsFile });
+  const auth = await logIn(request);
+  const api = (path, body) => request(path, body, auth);
+  const poll = (imageModels) => request("/bridge/poll", { worker, imageModels }, bridgeHeaders);
+  const ask = (content, attachments, conversationId = null) => api("/api/chat", {
+    model, conversationId, messages: [{ role: "user", content }], attachments,
+  });
+  const upload = (name, contents) => ({ name, data: Buffer.from(contents).toString("base64") });
+  const notes = upload("notes.md", "The file-only marker is pāua-clock.");
+  const image = {
+    name: "photo.png",
+    data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+  };
+  assert.equal((await request("/api/chat", { ...prompt, attachments: [notes] })).status, 401);
+  await poll();
+  assert.deepEqual((await api("/api/session")).data.imageModels, []);
+  assert.equal((await ask("Read the image", [image])).status, 400);
+  assert.equal((await ask("Read the file", [upload("report.pdf", "pdf")])).status, 415);
+  assert.equal((await ask("Read the file", [upload("huge.txt", "X".repeat(20_481))])).status, 413);
+  assert.equal((await ask("Read the file", [upload("bad.txt", [0xff, 0x00])])).status, 400);
+  assert.equal((await ask("Read the file", Array(5).fill(notes))).status, 400);
+
+  await poll([model, "unapproved"]);
+  assert.deepEqual((await api("/api/status")).data.imageModels, [model]);
+  assert.equal((await ask("Read the image", [upload("bad.png", "not an image")])).status, 400);
+  assert.equal((await ask("Read the images", [image, image, image])).status, 400);
+
+  const queued = await ask("What do these attachments contain?", [notes, image]);
+  assert.equal(queued.status, 202, queued.data.error);
+  const conversationId = queued.data.conversationId;
+  const url = `/api/conversations/${conversationId}`;
+  assert.deepEqual(queued.data.attachments.map(({ name, kind }) => [name, kind]), [
+    ["notes.md", "text"], ["photo.png", "image"],
+  ]);
+  const otherWorker = await request("/bridge/poll", { worker: "another_worker_1234" }, bridgeHeaders);
+  assert.equal(otherWorker.data.job, null);
+  const { job } = (await poll([model])).data;
+  assert.equal(job.id, queued.data.id);
+  assert.match(job.messages[0].content, /pāua-clock/);
+  assert.match(job.messages[0].content, /photo\.png/);
+  assert.deepEqual(job.messages.at(-1).images, [image.data]);
+  assert.equal((await request("/bridge/result", { worker, id: job.id, reply: "I read both attachments." }, bridgeHeaders)).status, 200);
+  const persisted = (await api(url)).data;
+  assert.deepEqual(persisted.messages[0].attachments, queued.data.attachments);
+  assert.doesNotMatch(JSON.stringify(persisted), /pāua-clock|iVBOR/);
+  assert.doesNotMatch(readFileSync(projectsFile, "utf8"), /pāua-clock|iVBOR/);
+  const textPath = join(`${projectsFile}.attachments`, persisted.messages[0].attachments[0].id);
+  assert.match(readFileSync(textPath, "utf8"), /pāua-clock/);
+
+  const restarted = await start(t, { projectsFile });
+  const newAuth = await logIn(restarted);
+  const pollAgain = () => restarted("/bridge/poll", { worker, imageModels: [model] }, bridgeHeaders);
+  const follow = (conversationId) => restarted("/api/chat", {
+    model, conversationId, messages: [{ role: "user", content: "Can you remind me what they show?" }],
+  }, newAuth);
+  await pollAgain();
+  const continued = await follow(conversationId);
+  assert.equal(continued.status, 202);
+  const next = (await pollAgain()).data.job;
+  assert.match(next.messages[0].content, /pāua-clock/);
+  assert.deepEqual(next.messages.at(-1).images, [image.data]);
+  assert.equal((await restarted("/bridge/result", { worker, id: next.id, reply: "Here is what I found." }, bridgeHeaders)).status, 200);
+  const unrelated = await follow(null);
+  assert.equal(unrelated.status, 202);
+  const newJob = (await pollAgain()).data.job;
+  assert.equal(newJob.messages.at(-1).images, undefined);
+  assert.doesNotMatch(JSON.stringify(newJob), /pāua-clock|iVBOR/);
+  assert.equal((await restarted(`${url}/delete`, {}, newAuth)).status, 200);
+  assert.throws(() => readFileSync(textPath), { code: "ENOENT" });
+});
+
+test("projects persist sources and chats and enforce memory in both directions", async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "kaia-projects-"));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const projectsFile = join(folder, "projects.json");
+  const request = await start(t, { projectsFile });
+  assert.equal((await request("/api/projects")).status, 401);
+  assert.equal((await request("/api/projects", { name: "Unauthorized", memory: "default" })).status, 401);
+  const auth = await logIn(request);
+  const api = (path, body) => request(path, body, auth);
+  const bridge = (path, body) => request(`/bridge/${path}`, { worker, ...body }, bridgeHeaders);
+  assert.equal((await api("/api/session")).data.projects, true);
+  assert.equal((await api("/api/projects", { name: "Work", memory: "unknown" })).status, 400);
+  const isolated = (await api("/api/projects", { name: "Private Project", memory: "project-only" })).data;
+  const shared = (await api("/api/projects", { name: "Default Project", memory: "default" })).data;
+  const settingsPath = `/api/projects/${isolated.id}/settings`;
+  const sourcesPath = `/api/projects/${isolated.id}/sources`;
+  const setMemory = (memory) => api(settingsPath, { name: isolated.name, memory, instructions: "Use short sentences." });
+  assert.equal((await setMemory("project-only")).status, 200);
+
+  const file = { name: "notes.md", content: "The source token is cedar-file-token." };
+  assert.equal((await api(sourcesPath, { files: [file, { name: "diagram.png", content: "test" }] })).status, 415);
+  assert.equal((await api(sourcesPath, { files: [{ name: "oversize.txt", content: "x".repeat(20_481) }] })).status, 413);
+  assert.deepEqual((await api("/api/projects")).data.projects.find(({ id }) => id === isolated.id).sources, []);
+  const added = await api(sourcesPath, { files: [file] });
+  assert.deepEqual(added.data.sources.map(({ name }) => name), ["notes.md"]);
+  const sourceId = added.data.sources[0].id;
+  assert.equal((await api(sourcesPath, { files: Array(5).fill(file) })).status, 400);
+
+  await bridge("poll");
+  async function answer(projectId, content, inspect, conversationId = null) {
+    const queued = await api("/api/chat", { model, messages: [{ role: "user", content }], projectId, conversationId });
+    assert.equal(queued.status, 202, queued.data.error);
+    const assignment = await bridge("poll");
+    assert.equal(assignment.data.job.id, queued.data.id);
+    assert.equal(assignment.data.job.messages.at(-1).content, content);
+    inspect?.(assignment.data.job.messages.map((item) => item.content).join("\n"));
+    const result = { id: queued.data.id, reply: "A test reply." };
+    assert.equal((await bridge("result", result)).status, 200);
+    assert.equal((await bridge("result", result)).status, 200);
+    return queued.data.conversationId;
+  }
+
+  await answer(null, "Remember general-sandalwood-token.");
+  const privateChat = await answer(isolated.id, "Remember private-rimu-token.", (context) => {
+    assert.match(context, /Use short sentences.*[\s\S]*cedar-file-token/);
+    assert.doesNotMatch(context, /general-sandalwood-token/);
+  });
+  await answer(shared.id, "Remember default-matai-token.", (context) => {
+    assert.match(context, /general-sandalwood-token/);
+    assert.doesNotMatch(context, /private-rimu-token|cedar-file-token|Use short sentences/);
+  });
+  await answer(isolated.id, "What did I say in this project?", (context) => {
+    assert.match(context, /private-rimu-token/);
+    assert.doesNotMatch(context, /general-sandalwood-token|default-matai-token/);
+  });
+  await answer(null, "What did I say about default-matai-token?", (context) => {
+    assert.match(context, /"projectChats":\[\],"otherChats":\[[^\n]*default-matai-token/);
+    assert.doesNotMatch(context, /private-rimu-token|cedar-file-token/);
+  });
+
+  assert.equal((await api("/api/chat", {
+    model, messages: prompt.messages, projectId: shared.id, conversationId: privateChat,
+  })).status, 400);
+  assert.equal((await setMemory("default")).status, 200);
+  await answer(shared.id, "Find the rimu note.", (context) => {
+    assert.match(context, /private-rimu-token/);
+    assert.doesNotMatch(context, /cedar-file-token|Use short sentences/);
+  });
+  await answer(isolated.id, "Which details can I reference?", (context) => {
+    assert.match(context, /default-matai-token/);
+  }, privateChat);
+  assert.equal((await setMemory("project-only")).status, 200);
+  await answer(null, "Find the rimu note from earlier.", (context) => {
+    assert.doesNotMatch(context, /private-rimu-token/);
+  });
+
+  const restarted = await start(t, { projectsFile });
+  const newAuth = await logIn(restarted);
+  const index = (await restarted("/api/projects", undefined, newAuth)).data;
+  const reopened = index.projects.find(({ id }) => id === isolated.id);
+  assert.equal(reopened.memory, "project-only");
+  assert.equal(reopened.instructions, "Use short sentences.");
+  assert.deepEqual(reopened.sources, [{ id: sourceId, name: file.name }]);
+  const conversation = (await restarted(`/api/conversations/${privateChat}`, undefined, newAuth)).data;
+  assert.equal(conversation.projectId, isolated.id);
+  assert.equal(conversation.messages.length, 4);
+  assert.equal(conversation.messages.at(-1).content, "A test reply.");
+  assert.equal((await restarted(`${sourcesPath}/${sourceId}/remove`, {}, newAuth)).status, 200);
+  assert.deepEqual((await restarted("/api/projects", undefined, newAuth)).data.projects.find(({ id }) => id === isolated.id).sources, []);
+});
 
 test("the app displays the next release version on each new commit and keeps it on restart or rollback", async (t) => {
   const deploymentVolume = mkdtempSync(join(tmpdir(), "kaia-versions-"));

@@ -52,23 +52,43 @@
           Kaia
         </div>
         <button class="home-primary home-new" type="button" data-new title="Start a new conversation">＋ New chat</button>
-        <button type="button" data-build-toggle hidden>Build</button>
+        <button class="home-search-chats" type="button" data-search-chats hidden>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+          Search chats
+        </button>
+        <section class="home-projects" aria-label="Projects" data-projects hidden>
+          <p class="home-caption">Projects</p>
+          <div class="home-history">
+            <button type="button" data-project-new>＋ New project</button>
+            <div class="home-project-list" data-project-list></div>
+          </div>
+        </section>
         <div class="home-history-block" data-history-block hidden>
           <p class="home-caption">Recent chats</p>
           <div class="home-history" data-history></div>
         </div>
         <div class="home-account">
           <span class="home-status" data-status data-online="false" role="status">Checking home PC</span>
+          <button type="button" data-history-settings-open hidden>Settings</button>
           <button type="button" data-account-open hidden>Change password</button>
           <button type="button" data-logout>Sign out</button>
         </div>
       </aside>
       <main class="home-main" aria-labelledby="home-chat-title">
         <header class="home-top">
-          <h1 id="home-chat-title">New chat</h1>
+          <div class="home-chat-heading">
+            <button type="button" data-project-back hidden></button>
+            <h1 id="home-chat-title">New chat</h1>
+          </div>
           <div class="home-top-controls">
+            <div class="home-project-controls" data-project-controls hidden>
+              <button type="button" data-project-sources>Sources</button>
+              <details class="home-project-options">
+                <summary aria-label="Project options">•••</summary>
+                <button type="button" data-project-edit>Project settings</button>
+              </details>
+            </div>
             <label class="home-picker"><span class="home-caption">Model</span><select data-model></select></label>
-            <button type="button" data-build-changes-toggle aria-controls="kaia-changes" aria-expanded="false" hidden>Changes</button>
             <span class="home-version" aria-label="Kaia version {{KAIA_VERSION}}">{{KAIA_VERSION}}</span>
           </div>
         </header>
@@ -78,44 +98,95 @@
           <div>
             <p class="home-error" data-chat-error role="alert" hidden></p>
             <form class="home-compose" data-compose>
+              <div class="home-attachment-list" data-draft-attachments hidden></div>
+              <details class="home-attach" data-attach-menu hidden>
+                <summary aria-label="Add attachments">＋</summary>
+                <div class="home-attach-options">
+                  <button type="button" data-attach-pick>Add photos &amp; files</button>
+                  <p class="home-caption" data-attach-limits></p>
+                </div>
+              </details>
+              <input type="file" data-attach-input aria-label="Choose attachments" multiple hidden>
               <textarea data-prompt rows="1" aria-label="Message" placeholder="Message Kaia" maxlength="3000" required></textarea>
               <button class="home-primary" type="submit" data-send disabled>Send</button>
             </form>
           </div>
+          <section class="home-project-chats" data-project-chats hidden aria-label="Project chats">
+            <div class="home-history" data-project-history></div>
+          </section>
         </div>
-        <section class="home-build" data-build-panel aria-label="Build" hidden>
-          <div class="home-flow">
-            <div class="home-build-thread">
-              <div class="home-messages" data-build-messages role="log" aria-label="Build conversation"></div>
-              <div class="home-build-activity">
-                <p data-build-state role="status"></p>
-                <div data-build-checks hidden></div>
-              </div>
-            </div>
-            <div>
-              <div class="home-build-actions">
-                <button type="button" data-build-publish hidden>Open pull request</button>
-                <button type="button" data-build-deploy hidden>Deploy change</button>
-                <button type="button" data-build-discard hidden>Discard build</button>
-                <a data-build-link hidden>View pull request</a>
-              </div>
-              <p data-build-error class="home-error" role="alert" hidden></p>
-              <form class="home-compose" data-build-form>
-                <textarea name="task" rows="1" aria-label="Build message" placeholder="What should Kaia change?" maxlength="1200" required></textarea>
-                <button class="home-primary" type="submit" data-build-send disabled>Start build</button>
-              </form>
-            </div>
-          </div>
-          <aside class="home-changes" id="kaia-changes" data-build-changes aria-labelledby="kaia-changes-title" hidden>
-            <div class="home-changes-header">
-              <h2 id="kaia-changes-title">Changes</h2>
-              <button type="button" data-build-changes-close>Close</button>
-            </div>
-            <div data-build-files></div>
-          </aside>
-        </section>
       </main>
     </div>
+    <dialog class="home-dialog home-history-dialog" data-search-dialog aria-labelledby="history-search-title">
+      <div class="home-dialog-content">
+        <h2 id="history-search-title">Search chats</h2>
+        <input type="search" aria-label="Search chats" data-search-query placeholder="Search by title or message" maxlength="200" autofocus>
+        <p class="home-caption" data-search-status role="status"></p>
+        <p class="home-error" data-search-error role="alert" hidden></p>
+        <div class="home-history" data-search-results></div>
+        <div class="home-dialog-actions">
+          <button type="button" data-close-dialog>Close</button>
+        </div>
+      </div>
+    </dialog>
+    <dialog class="home-dialog home-history-dialog" data-history-settings aria-labelledby="history-settings-title">
+      <div class="home-dialog-content">
+        <h2 id="history-settings-title">Settings</h2>
+        <button type="button" data-open-archive>Archived chats</button>
+        <div class="home-dialog-content" data-archive-panel hidden>
+          <input type="search" aria-label="Search archived chats" data-archive-query placeholder="Search archived chats" maxlength="200">
+          <p class="home-caption" data-archive-status role="status"></p>
+          <p class="home-error" data-archive-error role="alert" hidden></p>
+          <div data-archive-list></div>
+        </div>
+        <div class="home-dialog-actions">
+          <button type="button" data-close-dialog>Close</button>
+        </div>
+      </div>
+    </dialog>
+    <dialog class="home-dialog" data-delete-dialog aria-labelledby="delete-chat-title">
+      <form data-delete-form>
+        <h2 id="delete-chat-title">Delete chat?</h2>
+        <p class="home-delete-copy" data-delete-copy></p>
+        <p class="home-error" data-delete-error role="alert" hidden></p>
+        <div class="home-dialog-actions">
+          <button type="button" data-close-dialog autofocus>Cancel</button>
+          <button class="home-danger" type="submit">Delete</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog class="home-dialog" data-project-dialog aria-labelledby="project-dialog-title">
+      <form data-project-form>
+        <h2 id="project-dialog-title">New project</h2>
+        <label>Project name<input name="name" maxlength="80" required></label>
+        <label data-project-instructions>Instructions<textarea name="instructions" rows="5" maxlength="3000"></textarea></label>
+        <label>Memory
+          <select name="memory" aria-describedby="project-memory-help">
+            <option value="default">Default memory</option>
+            <option value="project-only">Project-only memory</option>
+          </select>
+        </label>
+        <p class="home-caption" id="project-memory-help" data-memory-help></p>
+        <p class="home-error" role="alert" data-project-error hidden></p>
+        <div class="home-dialog-actions">
+          <button type="button" data-close-dialog>Cancel</button>
+          <button class="home-primary" type="submit" data-project-save>Create project</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog class="home-dialog" data-sources-dialog aria-labelledby="sources-dialog-title">
+      <div class="home-dialog-content">
+        <h2 id="sources-dialog-title">Sources</h2>
+        <ul class="home-sources-list" data-sources-list></ul>
+        <label for="project-files">Add files</label>
+        <input type="file" id="project-files" aria-describedby="project-files-help" multiple>
+        <p class="home-caption" id="project-files-help" data-files-help></p>
+        <p class="home-error" role="alert" data-sources-error hidden></p>
+        <div class="home-dialog-actions">
+          <button type="button" data-close-dialog>Done</button>
+        </div>
+      </div>
+    </dialog>
   </div>
 </body>
 </html>

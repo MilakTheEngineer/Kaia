@@ -62,9 +62,22 @@ function Start-LocalOllama {
 Start-LocalOllama
 Write-Host "Kaia bridge is running for $server."
 $wasConnected = $false
+$imageModels = @()
+$checkModelsAt = [DateTime]::MinValue
 while ($true) {
+    if ([DateTime]::UtcNow -ge $checkModelsAt) {
+        $imageModels = @(foreach ($modelName in $availableModels) {
+            try {
+                $details = Send-Json "$ollama/api/show" @{ model = $modelName } @{} 2
+                if ($details.capabilities -contains 'vision') { $modelName }
+            } catch {
+                # Models without verifiable vision support are left out of the image picker.
+            }
+        })
+        $checkModelsAt = [DateTime]::UtcNow.AddSeconds(60)
+    }
     try {
-        $assignment = Send-Json "$server/bridge/poll" @{ worker = $worker } $headers
+        $assignment = Send-Json "$server/bridge/poll" @{ worker = $worker; imageModels = $imageModels } $headers
         if (-not $wasConnected) { Write-Host 'Connected to Kaia.' }
         $wasConnected = $true
     } catch {
@@ -84,9 +97,15 @@ while ($true) {
     try {
         if ($job.model -cnotin $availableModels) { throw 'The model is outside the local allowlist.' }
         Start-LocalOllama
+        $conversation = @($job.messages)
+        $system = 'Your name is Kaia. You are the user''s local AI assistant.'
+        if ($conversation[0].role -eq 'system') {
+            $system += "`n`n$($conversation[0].content)"
+            $conversation = @($conversation | Select-Object -Skip 1)
+        }
         $request = @{
             model = $job.model
-            messages = @(@{ role = 'system'; content = 'Your name is Kaia. You are the user''s local AI assistant.' }) + @($job.messages)
+            messages = @(@{ role = 'system'; content = $system }) + $conversation
             stream = $false
             think = 'low'
             options = @{ num_ctx = 8192; num_predict = 1536 }
