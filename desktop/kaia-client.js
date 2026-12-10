@@ -17,10 +17,14 @@ export function previewOrigin(value) {
   return target.origin;
 }
 
-export function createKaiaClient(origin = productionOrigin, fetcher = fetch) {
+export function createKaiaClient(origin = productionOrigin, fetcher = fetch, sessionStore) {
   let cookie = "";
+  let confirmed = false;
   let session = 0;
   const sourceLinks = new Set();
+  const sessionCookie = /^(?:__Host-home-ai|home-ai)=[A-Za-z0-9_-]{1,128}$/;
+  const saved = sessionStore?.read();
+  if (sessionCookie.test(saved ?? "")) cookie = saved;
 
   async function request(method, path, body) {
     if (!routes[method]?.test(path)) return { status: 404, data: { error: "Unknown Kaia route." } };
@@ -35,23 +39,35 @@ export function createKaiaClient(origin = productionOrigin, fetcher = fetch) {
           Accept: "application/json", ...(sentCookie && { Cookie: sentCookie }),
           ...(method === "POST" && { "Content-Type": "application/json", Origin: origin }),
         },
-        ...(method === "POST" && { body: JSON.stringify(body) }),
+        ...(method === "POST" && { body: JSON.stringify(sessionStore &&
+          ["/api/login", "/api/account/password"].includes(path) ? { ...body, remember: true } : body) }),
       });
       data = await response.json();
     } catch {
       return { status: 502, data: { error: "Could not reach Kaia." } };
     }
-    if (method === "POST" && path === "/api/login" && response.ok) {
+    if (method === "POST" && ["/api/login", "/api/account/password"].includes(path) && response.ok) {
       const value = response.headers.getSetCookie().find((entry) => /^(?:__Host-home-ai|home-ai)=/.test(entry));
-      cookie = value?.match(/^(?:__Host-home-ai|home-ai)=[A-Za-z0-9_-]+(?=;|$)/)?.[0] ?? "";
-      sourceLinks.clear();
-      session++;
+      const replacement = value?.split(";")[0];
+      if (path === "/api/login" || replacement) {
+        cookie = sessionCookie.test(replacement ?? "") ? replacement : "";
+        confirmed = false;
+        if (/;\s*Max-Age=\d{4,}(?:;|$)/i.test(value ?? "")) sessionStore?.write(cookie);
+        else sessionStore?.write("");
+        sourceLinks.clear();
+        session++;
+      }
     } else if (sentCookie === cookie && ((method === "POST" && path === "/api/logout" && response.ok) ||
         (response.status === 401 && path !== "/api/login") ||
         (path === "/api/session" && data.signedIn === false && sentCookie))) {
       cookie = "";
+      confirmed = false;
+      sessionStore?.write("");
       sourceLinks.clear();
       session++;
+    }
+    if (path === "/api/session" && sentSession === session && response.ok) {
+      confirmed = data.signedIn === true && data.mustChangePassword !== true;
     }
     if (method === "GET" && cookie && sentSession === session && response.ok &&
         /^\/api\/(?:chat\/[-\w]+|conversations\/[\da-f-]{36})$/.test(path)) {
@@ -70,20 +86,23 @@ export function createKaiaClient(origin = productionOrigin, fetcher = fetch) {
 
   return {
     request,
-    signedIn: () => Boolean(cookie),
+    signedIn: () => Boolean(cookie) && (!sessionStore || confirmed),
     session: () => session,
     canOpenSource: (url) => Boolean(cookie && sourceLinks.has(url)),
-    async ask(model, content, { deadlineMs = 240_000, intervalMs = 1_400 } = {}) {
+    async ask(model, content, { deadlineMs = 240_000, intervalMs = 1_400, webSearch = false } = {}) {
       if (!cookie) throw Error("Sign in to Kaia from Chat before asking for a file edit.");
       const startedIn = session;
-      const queued = await request("POST", "/api/chat", { model, messages: [{ role: "user", content }] });
+      const queued = await request("POST", "/api/chat", {
+        model, messages: [{ role: "user", content }], ...(webSearch && { webSearch }),
+      });
       if (queued.status !== 202) throw Error(queued.data.error ?? "Kaia could not start the request.");
       const deadline = Date.now() + deadlineMs;
       while (Date.now() < deadline && startedIn === session) {
         const job = await request("GET", `/api/chat/${queued.data.id}`);
         if (startedIn !== session) break;
         if (job.status === 200) {
-          if (job.data.state === "complete") return job.data.reply;
+          if (job.data.state === "complete") return webSearch
+            ? { answer: job.data.reply, search: job.data.search } : job.data.reply;
           if (job.data.state === "error") throw Error(job.data.error ?? "Kaia could not complete the request.");
         } else if (!retryable.has(job.status)) {
           throw Error(job.data.error ?? "Kaia could not read the reply.");

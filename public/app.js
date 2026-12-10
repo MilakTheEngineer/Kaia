@@ -15,6 +15,15 @@ const model = root.querySelector("[data-model]");
 const prompt = root.querySelector("[data-prompt]");
 const compose = root.querySelector("[data-compose]");
 const send = root.querySelector("[data-send]");
+const localProjectControls = root.querySelector("[data-local-project]");
+const chooseLocalFolder = root.querySelector("[data-choose-local-folder]");
+const localReview = root.querySelector("[data-local-review]");
+const localReviewFile = root.querySelector("[data-local-review-file]");
+const localReviewUrl = root.querySelector("[data-local-review-url]");
+const localReviewDiff = root.querySelector("[data-local-review-diff]");
+const localApply = root.querySelector("[data-local-apply]");
+const localDiscard = root.querySelector("[data-local-discard]");
+const projectChat = window.kaiaProjectChat;
 const attachmentMenu = root.querySelector("[data-attach-menu]");
 const attachmentPick = root.querySelector("[data-attach-pick]");
 const attachmentInput = root.querySelector("[data-attach-input]");
@@ -60,6 +69,9 @@ const projectDialog = root.querySelector("[data-project-dialog]");
 const projectForm = root.querySelector("[data-project-form]");
 const projectError = root.querySelector("[data-project-error]");
 const projectSave = root.querySelector("[data-project-save]");
+const newProjectSource = root.querySelector("[data-new-project-source]");
+const newProjectFolder = root.querySelector("[data-new-project-folder]");
+const pickProjectSource = root.querySelector("[data-pick-project-source]");
 const sourcesDialog = root.querySelector("[data-sources-dialog]");
 const sourcesList = root.querySelector("[data-sources-list]");
 const sourcesError = root.querySelector("[data-sources-error]");
@@ -70,6 +82,7 @@ const blank = (projectId = null) => ({ title: "New chat", messages: [], projectI
 let chats = [];
 let active = blank();
 const desktop = location.protocol === "kaia:";
+const selectionKey = "kaia-selected-project";
 let historyEnabled = false;
 let archivedChats = [];
 let deletingChat;
@@ -80,11 +93,13 @@ let projects = [];
 let projectLimits;
 let projectsEnabled = false;
 let editingProject;
+let chosenProjectSource;
 let sourceProjectId;
 let sourcesBusy = false;
 let navigation = 0;
 let signInGeneration = 0;
 let pending = null;
+let localBusy = false;
 let attachmentLimits;
 let imageModels = [];
 let draftAttachments = [];
@@ -117,7 +132,9 @@ async function request(path, body) {
 
 function save() {
   try {
-    sessionStorage.setItem(historyKey, JSON.stringify(chats.filter(({ id }) => !id).slice(0, 12)));
+    const recent = chats.filter(({ id }) => !id).slice(0, 12)
+      .map(({ localProject, localDraft, loadingFolder, ...chat }) => chat);
+    sessionStorage.setItem(historyKey, JSON.stringify(recent));
   } catch {
     // Chats remain available while the page is open.
   }
@@ -187,6 +204,7 @@ async function showChat(session) {
   renderChat();
   clearInterval(statusTimer);
   statusTimer = setInterval(updateStatus, 6000);
+  const opening = navigation;
   if (projectsEnabled) {
     try {
       const overview = await request("/api/projects");
@@ -200,6 +218,12 @@ async function showChat(session) {
       renderChat();
     } catch (error) {
       if (generation === signInGeneration) alertAt(chatError, error.message);
+    }
+  }
+  if (projectChat && generation === signInGeneration && opening === navigation) {
+    const selected = rememberedProject();
+    if (selected === "standalone" || projects.some(({ id }) => id === selected)) {
+      await startChat(selected === "standalone" ? null : selected, undefined, selected === "standalone");
     }
   }
 }
@@ -234,11 +258,8 @@ passwordForm.addEventListener("submit", async (event) => {
   try {
     await request("/api/account/password", { currentPassword: currentPassword.value, newPassword: newPassword.value });
     passwordForm.reset();
-    if (!passwordRequired.hidden) await showChat(await request("/api/session"));
-    else {
-      passwordScreen.hidden = true;
-      chatScreen.hidden = false;
-    }
+    if (projectChat || !passwordRequired.hidden) await showChat(await request("/api/session"));
+    else { passwordScreen.hidden = true; chatScreen.hidden = false; }
     alertAt(accountStatus, "Password updated.");
     changeButton.focus();
   } catch (error) {
@@ -285,14 +306,48 @@ function navButton(label, selected, open) {
   return button;
 }
 
-function startChat(projectId = null) {
-  navigation++;
+function rememberedProject() {
+  try { return localStorage.getItem(selectionKey); } catch { return null; }
+}
+
+function rememberProject(projectId, standalone = false) {
+  if (!projectChat) return;
+  try {
+    if (projectId || standalone) localStorage.setItem(selectionKey, projectId ?? "standalone");
+    else localStorage.removeItem(selectionKey);
+  } catch {}
+}
+
+async function loadProjectFolder(chat, opening, standalone) {
+  if (!projectChat || (!chat.projectId && !standalone) || chat.localProject) return;
+  try {
+    const { data, error } = await projectChat.restoreFolder(chat.projectId);
+    if (opening !== navigation) return;
+    if (error) throw Error(error);
+    if (data) chat.localProject = data;
+  } catch (error) {
+    if (opening === navigation) alertAt(chatError, error.message);
+  } finally {
+    if (opening === navigation) {
+      chat.loadingFolder = false;
+      renderChat();
+    }
+  }
+}
+
+async function startChat(projectId = null, localProject, restoreStandalone = false) {
+  const opening = ++navigation;
   active = blank(projectId);
+  const chat = active;
+  if (localProject) active.localProject = localProject;
+  chat.loadingFolder = Boolean(projectChat && !localProject && (projectId || restoreStandalone));
+  rememberProject(projectId, Boolean(localProject) || restoreStandalone);
   prompt.value = "";
   resetAttachments();
   alertAt(chatError);
   renderChat();
   prompt.focus();
+  await loadProjectFolder(chat, opening, restoreStandalone);
 }
 
 async function openChat(chat) {
@@ -304,10 +359,15 @@ async function openChat(chat) {
       ? sending : chat.id ? await request(`/api/conversations/${chat.id}`) : chat;
     if (opening !== navigation) return;
     active = loaded;
+    if (loaded !== sending) {
+      rememberProject(loaded.projectId);
+      loaded.loadingFolder = Boolean(projectChat && loaded.projectId && !loaded.localProject);
+    }
     prompt.value = "";
     resetAttachments();
     renderChat();
     prompt.focus();
+    if (loaded !== sending) await loadProjectFolder(loaded, opening, false);
   } catch (error) {
     if (opening === navigation) alertAt(chatError, error.message);
   }
@@ -346,7 +406,7 @@ function historyRow(chat) {
 
 function renderChat() {
   const project = currentProject();
-  const projectHome = project && !active.id && pending?.chat !== active;
+  const projectHome = project && !active.id && !active.messages.length && pending?.chat !== active;
   title.textContent = projectHome ? project.name : active.title;
   projectBack.hidden = !project || projectHome;
   projectBack.textContent = project?.name ?? "";
@@ -376,24 +436,101 @@ function renderChat() {
     appendMessage({ role: "user", content: pending.content, attachments: pending.attachments });
     liveReply = appendMessage({
       role: "assistant", model: pending.label,
-      content: pending.partial || (pending.searching ? "Searching the web…" : "Waiting for your home PC…"),
+      content: pending.partial || (active.localProject ? "Looking through the project…" :
+        pending.searching ? "Searching the web…" : "Waiting for your home PC…"),
     });
   }
   renderDraftAttachments();
+  renderLocalProject();
 }
+
+function renderLocalProject() {
+  const folder = active.localProject;
+  const draft = active.localDraft;
+  localProjectControls.hidden = !projectChat;
+  chooseLocalFolder.disabled = Boolean(pending) || localBusy || active.loadingFolder;
+  chooseLocalFolder.textContent = folder ? folder.name : "Choose project folder";
+  chooseLocalFolder.title = folder?.path ?? "";
+  chooseLocalFolder.setAttribute("aria-label", folder ? `Change project folder from ${folder.name}` : "Choose project folder");
+  localReview.hidden = !projectChat || !draft;
+  localReviewFile.textContent = draft?.name ?? "";
+  localReviewUrl.hidden = !draft?.url;
+  localReviewUrl.textContent = draft?.url ?? "";
+  localReviewDiff.hidden = Boolean(draft?.url);
+  localReviewDiff.replaceChildren(...(draft?.lines ?? []).map(({ kind, text }) => {
+    const line = document.createElement("span");
+    line.className = "home-diff-line";
+    line.dataset.kind = kind;
+    line.textContent = `${kind === "add" ? "+" : kind === "remove" ? "−" : " "} ${text}`;
+    return line;
+  }));
+  localApply.textContent = draft?.url ? "Download" : "Apply change";
+  localApply.disabled = localDiscard.disabled = Boolean(pending) || localBusy;
+}
+
+chooseLocalFolder.addEventListener("click", async () => {
+  if (!projectChat || pending || localBusy) return;
+  const generation = signInGeneration;
+  const view = navigation;
+  localBusy = true;
+  renderLocalProject();
+  updateSend();
+  try {
+    const { data, error } = await projectChat.chooseFolder(active.projectId);
+    if (generation !== signInGeneration || view !== navigation) return;
+    if (error) throw Error(error);
+    if (data) startChat(active.projectId, data);
+  } catch (error) {
+    if (generation === signInGeneration && view === navigation) alertAt(chatError, error.message);
+  } finally {
+    localBusy = false;
+    renderLocalProject();
+    updateSend();
+  }
+});
+
+async function resolveLocalChange(apply) {
+  const chat = active;
+  const draft = chat.localDraft;
+  if (!projectChat || !draft || localBusy || pending) return;
+  const generation = signInGeneration;
+  localBusy = true;
+  alertAt(chatError);
+  renderLocalProject();
+  updateSend();
+  try {
+    const action = apply ? projectChat.apply : projectChat.discard;
+    const { data, error } = await action(chat.localProject.id, draft.id);
+    if (generation !== signInGeneration) return;
+    if (error) throw Error(error);
+    chat.localDraft = data.draft;
+    const content = !apply ? "Change discarded." :
+      draft.url ? `Downloaded ${draft.name}.` : `Applied the change to ${draft.name}.`;
+    chat.messages.push({ role: "assistant", content });
+    save();
+  } catch (error) {
+    if (generation === signInGeneration && active === chat) alertAt(chatError, error.message);
+  } finally {
+    localBusy = false;
+    if (generation === signInGeneration) renderChat();
+  }
+}
+
+localApply.addEventListener("click", () => resolveLocalChange(true));
+localDiscard.addEventListener("click", () => resolveLocalChange(false));
 
 function supportsImages() {
   return imageModels.includes(model.value);
 }
 
 function updateSend() {
-  send.disabled = Boolean(pending) || readingAttachments || !prompt.value.trim();
+  send.disabled = Boolean(pending) || localBusy || active.loadingFolder || readingAttachments || !prompt.value.trim();
 }
 
 function updateAttachmentOptions() {
   webSearchPick.hidden = desktop || !webSearchAvailable;
   webSearchPick.disabled = Boolean(pending);
-  attachmentMenu.hidden = !attachmentLimits && webSearchPick.hidden;
+  attachmentMenu.hidden = Boolean(active.localProject) || (!attachmentLimits && webSearchPick.hidden);
   attachmentMenu.querySelector("summary").setAttribute("aria-label", webSearchPick.hidden ? "Add attachments" : "Add files or tools");
   attachmentPick.hidden = !attachmentLimits;
   const limitsText = root.querySelector("[data-attach-limits]");
@@ -483,7 +620,7 @@ async function encodeAttachment(file, kind, limits) {
 
 async function addAttachments(files) {
   const limits = attachmentLimits;
-  if (!files.length || !limits || pending || readingAttachments) return;
+  if (!files.length || !limits || pending || readingAttachments || active.localProject) return;
   const draft = attachmentDraft;
   try {
     alertAt(chatError);
@@ -547,7 +684,7 @@ compose.addEventListener("drop", (event) => {
   if (!desktop || event.shiftKey) addAttachments([...event.dataTransfer.files]);
 });
 prompt.addEventListener("paste", (event) => {
-  if (!attachmentLimits) return;
+  if (!attachmentLimits || active.localProject) return;
   const images = [...event.clipboardData.files].filter(({ type }) => type.startsWith("image/"));
   if (!images.length) return;
   event.preventDefault();
@@ -745,17 +882,39 @@ function renderMemoryHelp() {
 
 function openProjectSettings(project) {
   editingProject = project;
+  chosenProjectSource = null;
   projectForm.reset();
   alertAt(projectError);
   projectForm.elements.name.value = project?.name ?? "";
   projectForm.elements.memory.value = project?.memory ?? "default";
   projectForm.elements.instructions.value = project?.instructions ?? "";
   root.querySelector("[data-project-instructions]").hidden = !project;
-  root.querySelector("#project-dialog-title").textContent = project ? "Project settings" : "New project";
+  newProjectSource.hidden = !projectChat || Boolean(project);
+  newProjectFolder.textContent = "Add a folder on this computer";
+  root.querySelector("#project-dialog-title").textContent = project ? "Project settings" : "Create project";
   projectSave.textContent = project ? "Save" : "Create project";
   renderMemoryHelp();
   projectDialog.showModal();
 }
+
+pickProjectSource.addEventListener("click", async () => {
+  const generation = signInGeneration;
+  pickProjectSource.disabled = projectSave.disabled = true;
+  alertAt(projectError);
+  try {
+    const { data, error } = await projectChat.pickSource();
+    if (generation !== signInGeneration || !projectDialog.open) return;
+    if (error) throw Error(error);
+    if (data) {
+      chosenProjectSource = data.id;
+      newProjectFolder.textContent = data.path;
+    }
+  } catch (error) {
+    if (generation === signInGeneration) alertAt(projectError, error.message);
+  } finally {
+    pickProjectSource.disabled = projectSave.disabled = false;
+  }
+});
 
 function cacheProject(project) {
   if (projects.some(({ id }) => id === project.id)) {
@@ -785,12 +944,23 @@ projectForm.addEventListener("submit", async (event) => {
   alertAt(projectError);
   try {
     const values = Object.fromEntries(new FormData(projectForm));
-    const project = await request(original ? `/api/projects/${original.id}/settings` : "/api/projects", values);
+    let created;
+    if (projectChat && !original) {
+      const result = await projectChat.createProject(values, chosenProjectSource);
+      if (generation !== signInGeneration) return;
+      if (result.error) throw Error(result.error);
+      if (!result.data) return;
+      created = result.data;
+    }
+    const project = created?.project ?? await request(original ? `/api/projects/${original.id}/settings` : "/api/projects", values);
     if (generation !== signInGeneration) return;
     cacheProject(project);
     projectDialog.close();
     if (original) renderChat();
-    else startChat(project.id);
+    else {
+      await startChat(project.id, created?.folder);
+      if (created?.warning) alertAt(chatError, created.warning);
+    }
   } catch (error) {
     alertAt(projectError, error.message);
   } finally {
@@ -1000,10 +1170,21 @@ async function getAnswer(id, item) {
   throw new Error("The home PC took too long to respond. Try again shortly.");
 }
 
+function addTurn(chat, content, answer, label, attachments, search) {
+  if (!chat.messages.length) chat.title = content.length > 30 ? content.slice(0, 29) + "…" : content;
+  chat.messages.push({ role: "user", content, attachments }, { role: "assistant", model: label, content: answer, search });
+  chats = [
+    ...(!chat.id || !chat.archived ? [chat] : []),
+    ...chats.filter((saved) => !sameChat(saved, chat)),
+  ];
+  if (!projectsEnabled) chats = chats.slice(0, 12);
+  save();
+}
+
 compose.addEventListener("submit", async (event) => {
   event.preventDefault();
   const content = prompt.value.trim();
-  if (pending || readingAttachments || !content) return;
+  if (pending || localBusy || active.loadingFolder || readingAttachments || !content) return;
   if (!supportsImages() && draftAttachments.some(({ kind }) => kind === "image")) {
     return alertAt(chatError, "Choose a model with image support to send the attached images.");
   }
@@ -1018,6 +1199,25 @@ compose.addEventListener("submit", async (event) => {
   alertAt(chatError);
   renderChat();
   try {
+    if (item.chat.localProject) {
+      if (!projectChat) throw Error("Open Kaia Desktop to work on local files.");
+      const context = item.chat.messages.slice(-4).map(({ role, content }) => `${role}: ${content}`).join("\n");
+      const sourceRequest = /^download source\s+(\d+)(\s+as\s+.+)?$/i.exec(content);
+      let task = content;
+      if (sourceRequest) {
+        const [, number, name = ""] = sourceRequest;
+        const lastSearch = item.chat.messages.findLast(({ search }) => search?.sources?.length);
+        const source = lastSearch?.search.sources.find(({ id }) => id === Number(number));
+        if (!source) throw Error("Use a source from the latest web search or enter its direct HTTPS link.");
+        task = `Download <${source.url}>${name}`;
+      }
+      const { data, error } = await projectChat.propose(item.chat.localProject.id, modelId, task, context);
+      if (pending !== item) return;
+      if (error) throw Error(error);
+      item.chat.localDraft = data.draft;
+      addTurn(item.chat, content, data.answer, item.label, undefined, data.search);
+      return;
+    }
     const messages = item.chat.id ? [] : item.chat.messages.slice(-12).map(({ role, content }) => ({ role, content }));
     const scope = projectsEnabled ? {
       conversationId: item.chat.id ?? null, projectId: item.chat.projectId ?? null,
@@ -1030,20 +1230,11 @@ compose.addEventListener("submit", async (event) => {
     });
     const { reply, archived, search } = await getAnswer(id, item);
     if (pending !== item) return;
-    if (!item.chat.messages.length) {
-      item.chat.title = content.length > 30 ? content.slice(0, 29) + "…" : content;
-    }
-    item.chat.messages.push({ role: "user", content, attachments }, { role: "assistant", model: item.label, content: reply, search });
     if (conversationId) {
       item.chat.id = conversationId;
       if (typeof archived === "boolean") item.chat.archived = archived;
     }
-    chats = [
-      ...(!item.chat.id || !item.chat.archived ? [item.chat] : []),
-      ...chats.filter((chat) => !sameChat(chat, item.chat)),
-    ];
-    if (!projectsEnabled) chats = chats.slice(0, 12);
-    save();
+    addTurn(item.chat, content, reply, item.label, attachments, search);
   } catch (error) {
     if (active === item.chat && !chatScreen.hidden) {
       if (!prompt.value) prompt.value = content;

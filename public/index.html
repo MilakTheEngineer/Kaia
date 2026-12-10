@@ -93,6 +93,7 @@
           </div>
         </header>
         <p data-account-status role="status" hidden></p>
+        <div class="home-chat-body">
         <div class="home-flow">
           <div class="home-messages" data-messages role="log" aria-label="Conversation"></div>
           <div>
@@ -114,10 +115,24 @@
               <textarea data-prompt rows="1" aria-label="Message" placeholder="Message Kaia" maxlength="3000" required></textarea>
               <button class="home-primary" type="submit" data-send disabled>Send</button>
             </form>
+            <div class="home-local-project" data-local-project hidden>
+              <button type="button" data-choose-local-folder>Choose project folder</button>
+            </div>
           </div>
           <section class="home-project-chats" data-project-chats hidden aria-label="Project chats">
             <div class="home-history" data-project-history></div>
           </section>
+        </div>
+        <aside class="home-changes" aria-labelledby="home-changes-title" data-local-review hidden>
+          <h2 id="home-changes-title">Changes</h2>
+          <p class="home-review-file" data-local-review-file></p>
+          <p class="home-review-file" data-local-review-url hidden></p>
+          <pre class="home-review-diff" tabindex="0" aria-label="Proposed file diff" data-local-review-diff></pre>
+          <div class="home-review-actions">
+            <button class="home-primary" type="button" data-local-apply>Apply change</button>
+            <button type="button" data-local-discard>Discard</button>
+          </div>
+        </aside>
         </div>
       </main>
     </div>
@@ -172,6 +187,13 @@
       <form data-project-form>
         <h2 id="project-dialog-title">New project</h2>
         <label>Project name<input name="name" maxlength="80" required></label>
+        <div class="home-project-source" data-new-project-source hidden>
+          <span>Source folders</span>
+          <div>
+            <span data-new-project-folder>Add a folder on this computer</span>
+            <button type="button" data-pick-project-source>Add</button>
+          </div>
+        </div>
         <label data-project-instructions>Instructions<textarea name="instructions" rows="5" maxlength="3000"></textarea></label>
         <label>Memory
           <select name="memory" aria-describedby="project-memory-help">

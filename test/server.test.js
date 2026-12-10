@@ -107,6 +107,16 @@ test("web search is scoped to a chat job and persists only citations from the se
   });
   await liveBridge("result", { id: explicit.id, reply: "I could not verify this on the web." });
   assert.deepEqual((await getReply(explicit.id)).data.search, { status: "unavailable", sources: [] });
+
+  const projectLookup = await api("/api/chat", {
+    model, webSearch: true, messages: [{ role: "user", content: "Find the release notes." }],
+  });
+  assert.equal(projectLookup.status, 202);
+  assert.equal(projectLookup.data.conversationId, undefined);
+  assert.equal((await liveBridge("poll", { webSearch: true })).data.job.search, "manual");
+  await liveBridge("search", { id: projectLookup.data.id, query: "latest report" });
+  await liveBridge("result", { id: projectLookup.data.id, reply: "Release notes [1]." });
+  assert.deepEqual((await getReply(projectLookup.data.id)).data.search, references);
 });
 
 test("chat search, archive, restore and delete stay consistent on disk and across sessions", async (t) => {
@@ -422,6 +432,26 @@ test("email sign-in requires replacing the temporary password and persists later
   const restarted = await start(t, { ...options, initialHash: undefined });
   assert.equal((await restarted("/api/login", { email, password: firstPassword })).status, 401);
   assert.equal((await restarted("/api/login", { email, password: nextPassword })).status, 200);
+});
+
+test("desktop sign-in survives a server restart and sign-out revokes the saved token", async (t) => {
+  const deploymentVolume = mkdtempSync(join(tmpdir(), "kaia-sessions-"));
+  t.after(() => rmSync(deploymentVolume, { recursive: true, force: true }));
+  const options = { deploymentVolume };
+  const request = await start(t, options);
+  const browser = await logIn(request);
+  const login = await request("/api/login", { password: accessKey, remember: true });
+  assert.equal(login.status, 200);
+  const header = login.headers.get("set-cookie");
+  assert.match(header, /Max-Age=2592000/);
+  const desktop = { cookie: header.split(";")[0] };
+  assert.equal(readFileSync(join(deploymentVolume, "sessions.json"), "utf8").includes(desktop.cookie.split("=")[1]), false);
+  const restarted = await start(t, options);
+  assert.equal((await restarted("/api/session", undefined, browser)).data.signedIn, false);
+  assert.equal((await restarted("/api/session", undefined, desktop)).data.signedIn, true);
+  assert.equal((await restarted("/api/logout", {}, desktop)).status, 200);
+  const afterLogout = await start(t, options);
+  assert.equal((await afterLogout("/api/session", undefined, desktop)).data.signedIn, false);
 });
 
 test("the authorized bridge claims one chat and returns a reply only to its session", async (t) => {

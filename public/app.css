@@ -70,40 +70,24 @@
     padding: 27px clamp(15px, 4vw, 34px) 22px; margin: 0 auto;
   }
   #home-ai .home-messages { display: flex; flex: 1; flex-direction: column; align-items: flex-start; gap: 19px; }
-  #home-ai .home-build { display: flex; flex: 1; min-width: 0; }
-  #home-ai .home-build .home-flow { min-width: 0; flex-basis: 360px; }
-  #home-ai .home-build-thread { display: grid; align-content: start; flex: 1; gap: 18px; }
-  #home-ai .home-build-activity { display: grid; gap: 8px; color: var(--home-muted); }
-  #home-ai .home-build-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-  #home-ai .home-build-actions:has(> :not([hidden])) { margin-bottom: 10px; }
-  #home-ai .home-build-actions a { color: var(--home-accent); }
-  #home-ai [data-build-checks] { display: grid; gap: 6px; }
-  #home-ai [data-build-checks] summary { cursor: pointer; }
-  #home-ai [data-build-checks] pre {
-    max-height: 18rem; overflow: auto; padding: 12px; border-radius: 8px;
-    background: var(--home-soft); white-space: pre-wrap; overflow-wrap: anywhere;
-  }
+  #home-ai .home-chat-body { display: flex; flex: 1; min-width: 0; }
+  #home-ai .home-chat-body:has(.home-changes:not([hidden])) .home-flow { min-width: 0; flex-basis: 360px; }
+  #home-ai .home-local-project { margin-top: 8px; }
+  #home-ai .home-local-project button { max-width: 100%; overflow-wrap: anywhere; }
   #home-ai .home-changes {
     flex: 1 1 470px; min-width: 0; border-inline-start: 1px solid var(--home-border);
     padding: 16px; background: var(--home-canvas);
   }
-  #home-ai .home-changes-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  #home-ai .home-changes-header h2 { font-size: 15px; }
-  #home-ai [data-build-files] { display: grid; gap: 8px; margin-top: 12px; }
-  #home-ai [data-build-files] details { min-width: 0; border: 1px solid var(--home-border); border-radius: 8px; }
-  #home-ai [data-build-files] summary {
-    cursor: pointer; font: 13px/1.5 ui-monospace, monospace; overflow-wrap: anywhere;
-    padding: 9px; background: var(--home-sidebar); border-radius: 8px;
+  #home-ai .home-changes h2 { font-size: 15px; }
+  #home-ai .home-review-file { margin-top: 8px; color: var(--home-muted); overflow-wrap: anywhere; }
+  #home-ai .home-review-diff {
+    max-height: 27rem; overflow: auto; padding: 8px 0; tab-size: 2;
+    font: 12px/1.55 ui-monospace, monospace; border: 1px solid var(--home-border); border-radius: 8px;
   }
-  #home-ai [data-build-files] pre {
-    max-height: 23rem; overflow: auto; margin: 0; padding: 7px 0; tab-size: 2;
-    font: 12px/1.55 ui-monospace, monospace;
-  }
+  #home-ai .home-review-actions { display: flex; gap: 8px; flex-wrap: wrap; }
   #home-ai .home-diff-line { display: block; min-width: max-content; padding-inline: 8px; }
   #home-ai .home-diff-line[data-kind="add"] { background: light-dark(#e3f1e3, #203a2a); }
   #home-ai .home-diff-line[data-kind="remove"] { background: light-dark(#f7e5e2, #492a2c); }
-  #home-ai .home-diff-line[data-kind="hunk"] { color: var(--home-accent); background: var(--home-soft); }
-  #home-ai .home-diff-note { padding: 6px 8px; color: var(--home-muted); }
   #home-ai .home-message { max-width: 100%; overflow-wrap: anywhere; white-space: pre-wrap; }
   #home-ai .home-message[data-role="user"] {
     align-self: flex-end; max-width: 88%; padding: 11px 14px; background: var(--home-soft); border-radius: 14px 14px 4px 14px;
@@ -234,14 +218,21 @@
   #home-ai .home-dialog::backdrop { background: rgb(0 0 0 / 45%); }
   #home-ai .home-dialog form, #home-ai .home-dialog-content { display: grid; gap: 12px; }
   #home-ai .home-dialog label { display: grid; gap: 4px; }
+  #home-ai .home-project-source { display: grid; gap: 5px; }
+  #home-ai .home-project-source > div {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 6px 6px 6px 10px; border: 1px solid var(--home-border); border-radius: 8px;
+  }
+  #home-ai .home-project-source [data-new-project-folder] { overflow-wrap: anywhere; color: var(--home-muted); }
+  #home-ai [data-local-review-url] { overflow-wrap: anywhere; }
   #home-ai .home-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
   #home-ai .home-sources-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
   #home-ai .home-sources-list li {
     display: flex; align-items: center; justify-content: space-between; gap: 12px; overflow-wrap: anywhere;
   }
   @media (max-width: 950px) {
-    #home-ai .home-build { flex-direction: column; }
-    #home-ai .home-build .home-flow, #home-ai .home-changes { flex-basis: auto; }
+    #home-ai .home-chat-body { flex-direction: column; }
+    #home-ai .home-chat-body:has(.home-changes:not([hidden])) .home-flow, #home-ai .home-changes { flex-basis: auto; }
     #home-ai .home-changes { border-inline-start: 0; border-top: 1px solid var(--home-border); }
   }
   @media (max-width: 550px) {
