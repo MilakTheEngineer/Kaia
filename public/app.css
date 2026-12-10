@@ -169,6 +169,17 @@
     grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; min-width: 0;
   }
   #home-ai .home-message .home-attachment-list { margin-bottom: 8px; }
+  #home-ai .home-search-selection { color: var(--home-accent); background: var(--home-soft); min-height: 34px; }
+  #home-ai .home-citation, #home-ai .home-web-sources a { color: var(--home-accent); }
+  #home-ai .home-citation {
+    display: inline-block; margin-inline: 2px; padding-inline: 5px;
+    border-radius: 6px; background: var(--home-soft); text-decoration: none; font-size: .9em;
+  }
+  #home-ai .home-citation:hover { text-decoration: underline; }
+  #home-ai .home-view-sources { margin-top: 8px; }
+  #home-ai .home-web-sources ul {
+    display: grid; gap: 10px; margin: 0; padding-inline-start: 20px; overflow-wrap: anywhere;
+  }
   #home-ai .home-attachment-chip {
     display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0;
     padding: 3px 8px; border: 1px solid var(--home-border); border-radius: 8px;

@@ -19,6 +19,11 @@ const attachmentMenu = root.querySelector("[data-attach-menu]");
 const attachmentPick = root.querySelector("[data-attach-pick]");
 const attachmentInput = root.querySelector("[data-attach-input]");
 const draftFiles = root.querySelector("[data-draft-attachments]");
+const webSearchPick = root.querySelector("[data-web-search]");
+const clearWebSearch = root.querySelector("[data-clear-web-search]");
+const webSources = root.querySelector("[data-web-sources]");
+const webSourcesList = root.querySelector("[data-web-sources-list]");
+const composerSelections = root.querySelector("[data-composer-selections]");
 const status = root.querySelector("[data-status]");
 const historyKey = "home-ai-chats";
 const passwordScreen = root.querySelector('[data-screen="password"]');
@@ -85,6 +90,8 @@ let imageModels = [];
 let draftAttachments = [];
 let readingAttachments = false;
 let attachmentDraft = 0;
+let webSearchAvailable = false;
+let webSearchSelected = false;
 let liveReply;
 let statusTimer;
 function alertAt(element, message = "") {
@@ -143,12 +150,14 @@ function showSignIn(session) {
   pending = null;
   attachmentLimits = undefined;
   imageModels = [];
+  webSearchAvailable = false;
   resetAttachments();
   projectDialog.close();
   sourcesDialog.close();
   searchDialog.close();
   deleteDialog.close();
   historySettings.close();
+  webSources.close();
   email.closest("label").hidden = !emailLogin;
   email.disabled = !emailLogin;
   email.required = emailLogin;
@@ -168,6 +177,7 @@ async function showChat(session) {
   historyEnabled = session.conversationHistory === true;
   attachmentLimits = projectsEnabled ? session.attachmentLimits : undefined;
   imageModels = session.imageModels ?? [];
+  webSearchAvailable = session.webSearch === true;
   active = projectsEnabled ? blank() : chats[0] ?? blank();
   signInScreen.hidden = true;
   passwordScreen.hidden = true;
@@ -248,10 +258,12 @@ async function updateStatus() {
     const response = await request("/api/status");
     renderStatus(response.online);
     imageModels = response.imageModels ?? [];
+    webSearchAvailable = response.webSearch === true;
   } catch {
     status.dataset.online = "false";
     status.textContent = "Connection unavailable";
     imageModels = [];
+    webSearchAvailable = false;
   }
   updateAttachmentOptions();
 }
@@ -362,7 +374,10 @@ function renderChat() {
   for (const item of active.messages) appendMessage(item);
   if (pending?.chat === active) {
     appendMessage({ role: "user", content: pending.content, attachments: pending.attachments });
-    liveReply = appendMessage({ role: "assistant", model: pending.label, content: pending.partial || "Waiting for your home PC…" });
+    liveReply = appendMessage({
+      role: "assistant", model: pending.label,
+      content: pending.partial || (pending.searching ? "Searching the web…" : "Waiting for your home PC…"),
+    });
   }
   renderDraftAttachments();
 }
@@ -376,14 +391,20 @@ function updateSend() {
 }
 
 function updateAttachmentOptions() {
-  attachmentMenu.hidden = !attachmentLimits;
+  webSearchPick.hidden = desktop || !webSearchAvailable;
+  webSearchPick.disabled = Boolean(pending);
+  attachmentMenu.hidden = !attachmentLimits && webSearchPick.hidden;
+  attachmentMenu.querySelector("summary").setAttribute("aria-label", webSearchPick.hidden ? "Add attachments" : "Add files or tools");
+  attachmentPick.hidden = !attachmentLimits;
+  const limitsText = root.querySelector("[data-attach-limits]");
+  limitsText.hidden = !attachmentLimits;
   if (!attachmentLimits) return;
   const { textExtensions, imageExtensions, textBytes, imageBytes, files, images } = attachmentLimits;
   const vision = supportsImages();
   attachmentInput.accept = [...textExtensions, ...(vision ? imageExtensions : [])].join(",");
   attachmentPick.textContent = vision ? "Add photos & files" : "Add files";
   attachmentPick.disabled = readingAttachments || Boolean(pending);
-  root.querySelector("[data-attach-limits]").textContent =
+  limitsText.textContent =
     `Up to ${files} files. UTF-8 text files up to ${textBytes / 1024} KB each.` +
     (vision ? ` Up to ${images} PNG or JPEG images, ${imageBytes / (1024 * 1024)} MB each.` : "");
 }
@@ -403,6 +424,8 @@ function attachmentChip(file, remove) {
 }
 
 function renderDraftAttachments() {
+  composerSelections.hidden = !draftAttachments.length && !webSearchSelected;
+  clearWebSearch.hidden = !webSearchSelected;
   draftFiles.hidden = !draftAttachments.length;
   draftFiles.replaceChildren(...draftAttachments.map((file) => attachmentChip(file, () => {
     draftAttachments = draftAttachments.filter((item) => item !== file);
@@ -419,6 +442,7 @@ function resetAttachments() {
   readingAttachments = false;
   attachmentMenu.open = false;
   attachmentInput.value = "";
+  webSearchSelected = false;
 }
 
 const fileExtension = (name) => name.slice(Math.max(name.lastIndexOf("."), 0)).toLowerCase();
@@ -496,6 +520,17 @@ async function addAttachments(files) {
 attachmentPick.addEventListener("click", () => {
   attachmentInput.click();
   attachmentMenu.open = false;
+});
+webSearchPick.addEventListener("click", () => {
+  webSearchSelected = true;
+  attachmentMenu.open = false;
+  renderDraftAttachments();
+  prompt.focus();
+});
+clearWebSearch.addEventListener("click", () => {
+  webSearchSelected = false;
+  renderDraftAttachments();
+  prompt.focus();
 });
 attachmentInput.addEventListener("change", () => {
   const files = [...attachmentInput.files];
@@ -827,6 +862,28 @@ filePicker.addEventListener("change", () => {
   });
 });
 
+function webSourceLink(source, label) {
+  const url = URL.parse(source.url);
+  if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password) {
+    return document.createTextNode(label);
+  }
+  const link = document.createElement("a");
+  link.href = url.href;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.textContent = label;
+  return link;
+}
+
+function openWebSources(sources) {
+  webSourcesList.replaceChildren(...sources.map((source) => {
+    const item = document.createElement("li");
+    item.append(webSourceLink(source, source.title));
+    return item;
+  }));
+  webSources.showModal();
+}
+
 function appendMessage(message, target = transcript) {
   const element = document.createElement("div");
   element.className = "home-message";
@@ -844,8 +901,35 @@ function appendMessage(message, target = transcript) {
     element.append(files);
   }
   const paragraph = document.createElement("p");
-  paragraph.textContent = message.content;
+  const sources = message.search?.sources ?? [];
+  if (sources.length) {
+    const lookup = new Map(sources.map((source) => [source.id, source]));
+    const parts = message.content.split(/(\[\d+\])/g);
+    paragraph.append(...parts.map((part, index) => {
+      const source = index % 2 ? lookup.get(Number(part.slice(1, -1))) : undefined;
+      if (!source) return document.createTextNode(part);
+      const link = webSourceLink(source, part);
+      if (link instanceof HTMLAnchorElement) {
+        link.className = "home-citation";
+        link.title = source.title;
+        link.setAttribute("aria-label", `Source ${source.id} · ${source.title}`);
+      }
+      return link;
+    }));
+  } else {
+    paragraph.textContent = message.content;
+  }
   element.append(paragraph);
+  if (sources.length && !desktop) {
+    const button = navButton("Sources", false, () => openWebSources(sources));
+    button.className = "home-view-sources";
+    element.append(button);
+  } else if (message.search?.status === "empty" || message.search?.status === "unavailable") {
+    const notice = document.createElement("p");
+    notice.className = "home-caption";
+    notice.textContent = message.search.status === "empty" ? "Web search found no sources." : "Web search was unavailable.";
+    element.append(notice);
+  }
   target.append(element);
   return paragraph;
 }
@@ -903,6 +987,10 @@ async function getAnswer(id, item) {
     }
     if (result.state === "complete") return result;
     if (result.state === "error") throw new Error(result.error);
+    if (result.searching && !item.searching) {
+      item.searching = true;
+      if (liveReply && active === item.chat && !item.partial) liveReply.textContent = "Searching the web…";
+    }
     if (typeof result.partial === "string" && result.partial !== item.partial) {
       item.partial = result.partial;
       if (liveReply && active === item.chat) liveReply.textContent = result.partial;
@@ -919,7 +1007,10 @@ compose.addEventListener("submit", async (event) => {
   if (!supportsImages() && draftAttachments.some(({ kind }) => kind === "image")) {
     return alertAt(chatError, "Choose a model with image support to send the attached images.");
   }
-  const item = { chat: active, content, attachments: draftAttachments, label: model.selectedOptions[0].text };
+  const item = {
+    chat: active, content, attachments: draftAttachments, label: model.selectedOptions[0].text,
+    webSearch: webSearchSelected, searching: webSearchSelected,
+  };
   const modelId = model.value;
   pending = item;
   prompt.value = "";
@@ -934,14 +1025,15 @@ compose.addEventListener("submit", async (event) => {
     } : {};
     const { id, conversationId, attachments } = await request("/api/chat", {
       model: modelId, ...scope, messages: [...messages, { role: "user", content }],
+      ...(item.webSearch && { webSearch: true }),
       ...(item.attachments.length && { attachments: item.attachments.map(({ name, data }) => ({ name, data })) }),
     });
-    const { reply, archived } = await getAnswer(id, item);
+    const { reply, archived, search } = await getAnswer(id, item);
     if (pending !== item) return;
     if (!item.chat.messages.length) {
       item.chat.title = content.length > 30 ? content.slice(0, 29) + "…" : content;
     }
-    item.chat.messages.push({ role: "user", content, attachments }, { role: "assistant", model: item.label, content: reply });
+    item.chat.messages.push({ role: "user", content, attachments }, { role: "assistant", model: item.label, content: reply, search });
     if (conversationId) {
       item.chat.id = conversationId;
       if (typeof archived === "boolean") item.chat.archived = archived;
@@ -956,6 +1048,7 @@ compose.addEventListener("submit", async (event) => {
     if (active === item.chat && !chatScreen.hidden) {
       if (!prompt.value) prompt.value = content;
       draftAttachments = item.attachments;
+      webSearchSelected = item.webSearch;
       alertAt(chatError, error.message);
     }
   } finally {

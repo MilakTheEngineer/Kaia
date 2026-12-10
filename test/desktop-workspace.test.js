@@ -126,6 +126,15 @@ test("desktop requests use the Kaia session and follow only the allowed chat rou
       assert.equal(JSON.parse(options.body).messages[0].content, "Edit selection");
       return Response.json({ id }, { status: 202 });
     }
+    if (url.pathname === `/api/conversations/${projectId}`) {
+      return Response.json({
+        messages: [{ search: { sources: [
+          { url: "https://example.org/citation" },
+          { url: "file:///C:/private.txt" },
+          { url: "https://credentials@example.org/" },
+        ] } }],
+      });
+    }
     if (url.pathname === "/api/logout") return Response.json({ signedIn: false });
     return Response.json({ state: "complete", reply: '{"edits":[]}' });
   });
@@ -136,6 +145,10 @@ test("desktop requests use the Kaia session and follow only the allowed chat rou
   assert.equal((await client.request("GET", "/api/projects")).status, 200);
   assert.equal((await client.request("POST", `/api/projects/${projectId}/sources`, { files: [] })).status, 200);
   assert.equal((await client.request("GET", `/api/conversations/${projectId}`)).status, 200);
+  assert.equal(client.canOpenSource("https://example.org/citation"), true);
+  assert.equal(client.canOpenSource("https://example.org/other"), false);
+  assert.equal(client.canOpenSource("file:///C:/private.txt"), false);
+  assert.equal(client.canOpenSource("https://credentials@example.org/"), false);
   assert.equal((await client.request("POST", "/api/conversations/search", { query: "edit" })).status, 200);
   assert.equal((await client.request("GET", "/api/conversations/archived")).status, 200);
   assert.equal((await client.request("POST", `/api/conversations/${projectId}/archive`, {})).status, 200);
@@ -143,6 +156,7 @@ test("desktop requests use the Kaia session and follow only the allowed chat rou
   assert.equal((await client.request("POST", `/api/conversations/${projectId}/delete`, {})).status, 200);
   assert.equal((await client.request("POST", `/api/projects/${projectId}/unrecognized`, {})).status, 404);
   await client.request("POST", "/api/logout", {});
+  assert.equal(client.canOpenSource("https://example.org/citation"), false);
   assert.equal(client.signedIn(), false);
   assert.deepEqual(calls, [
     "/api/login", "/api/chat", `/api/chat/${id}`, "/api/projects",

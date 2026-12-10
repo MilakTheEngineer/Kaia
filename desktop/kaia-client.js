@@ -20,10 +20,12 @@ export function previewOrigin(value) {
 export function createKaiaClient(origin = productionOrigin, fetcher = fetch) {
   let cookie = "";
   let session = 0;
+  const sourceLinks = new Set();
 
   async function request(method, path, body) {
     if (!routes[method]?.test(path)) return { status: 404, data: { error: "Unknown Kaia route." } };
     const sentCookie = cookie;
+    const sentSession = session;
     let response;
     let data;
     try {
@@ -42,12 +44,26 @@ export function createKaiaClient(origin = productionOrigin, fetcher = fetch) {
     if (method === "POST" && path === "/api/login" && response.ok) {
       const value = response.headers.getSetCookie().find((entry) => /^(?:__Host-home-ai|home-ai)=/.test(entry));
       cookie = value?.match(/^(?:__Host-home-ai|home-ai)=[A-Za-z0-9_-]+(?=;|$)/)?.[0] ?? "";
+      sourceLinks.clear();
       session++;
     } else if (sentCookie === cookie && ((method === "POST" && path === "/api/logout" && response.ok) ||
         (response.status === 401 && path !== "/api/login") ||
         (path === "/api/session" && data.signedIn === false && sentCookie))) {
       cookie = "";
+      sourceLinks.clear();
       session++;
+    }
+    if (method === "GET" && cookie && sentSession === session && response.ok &&
+        /^\/api\/(?:chat\/[-\w]+|conversations\/[\da-f-]{36})$/.test(path)) {
+      const replies = Array.isArray(data?.messages) ? data.messages : [data];
+      for (const reply of replies) {
+        for (const { url } of reply?.search?.sources ?? []) {
+          const link = typeof url === "string" && URL.parse(url);
+          if (!link || !["https:", "http:"].includes(link.protocol) || link.username || link.password) continue;
+          sourceLinks.add(link.href);
+          if (sourceLinks.size > 256) sourceLinks.delete(sourceLinks.values().next().value);
+        }
+      }
     }
     return { status: response.status, data };
   }
@@ -56,6 +72,7 @@ export function createKaiaClient(origin = productionOrigin, fetcher = fetch) {
     request,
     signedIn: () => Boolean(cookie),
     session: () => session,
+    canOpenSource: (url) => Boolean(cookie && sourceLinks.has(url)),
     async ask(model, content, { deadlineMs = 240_000, intervalMs = 1_400 } = {}) {
       if (!cookie) throw Error("Sign in to Kaia from Chat before asking for a file edit.");
       const startedIn = session;

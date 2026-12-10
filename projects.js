@@ -237,8 +237,9 @@ export function createProjectStore(file, RequestError) {
       return update(item, { sources });
     },
     prepareChat,
-    complete({ next, modelLabel, uploads }, reply) {
-      const completed = { ...next, messages: [...next.messages, { role: "assistant", model: modelLabel, content: reply }] };
+    complete({ next, modelLabel, uploads }, reply, search) {
+      const answer = { role: "assistant", model: modelLabel, content: reply, ...(search && { search }) };
+      const completed = { ...next, messages: [...next.messages, answer] };
       try {
         for (const { id, bytes } of uploads) attachments.save(id, bytes);
         commit({

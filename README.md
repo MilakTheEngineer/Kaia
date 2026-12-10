@@ -34,6 +34,12 @@ Kaia accepts up to four attachments per message. UTF-8 TXT, Markdown, CSV, TSV, 
 
 Attachments are stored alongside the conversation store, in a directory with the suffix `.attachments`. To preserve them when moving the service, keep that directory and the conversation store together. Large text attachments provide excerpts to the model.
 
+## Web search in chat
+
+Set `BRAVE_SEARCH_API_KEY` on the Kaia server and run the updated Windows bridge to enable search. Kaia can search automatically when a question needs current or sourced information. In the browser, select **+ → Web search** before sending to request a search explicitly. In either client, ask Kaia to search the web in the message itself.
+
+Inline citations open the linked source. In the browser, use **Sources** to see the links returned for that reply. The bridge prepares a short public search phrase using the conversation. The search provider receives that phrase, and Kaia uses the result excerpts to write its answer.
+
 ## Projects
 
 Choose **New project** in the sidebar, name it and choose a memory mode. Open **Sources** on the project page to add up to five UTF-8 TXT, Markdown, CSV or JSON files of 20 KB each. Use **••• → Project settings** to set instructions or change memory. Send a message from the project page to start a chat there. Reopen it from the same page.
