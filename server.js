@@ -1,5 +1,5 @@
 import http from "node:http";
-import { randomBytes, scrypt, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,6 +18,7 @@ const models = [
   { id: "qwen3.8:27b", label: "Qwen3.8 27B" },
 ];
 const sessionDuration = 12 * 60 * 60 * 1000;
+const rememberedDuration = 30 * 24 * 60 * 60 * 1000;
 const jobDuration = 4 * 60 * 1000;
 const onlineDuration = 16_000;
 const chatUploadLimit = Math.ceil(attachmentLimits.images * attachmentLimits.imageBytes / 3) * 4 + 400_000;
@@ -134,6 +135,20 @@ export function createServer({
   const searchWeb = createWebSearch(braveSearchKey, searchFetch);
   const cookieName = secure ? "__Host-home-ai" : "home-ai";
   const sessions = new Map();
+  const remembered = new Map();
+  const rememberedFile = accountFile ? `${accountFile}.sessions` :
+    deploymentVolume ? join(deploymentVolume, "sessions.json") : undefined;
+  if (rememberedFile) {
+    try {
+      for (const [id, expires] of Object.entries(JSON.parse(readFileSync(rememberedFile, "utf8"))).slice(-32)) {
+        if (/^[a-f0-9]{64}$/.test(id) && Number.isSafeInteger(expires) && expires > Date.now()) {
+          remembered.set(id, expires);
+        }
+      }
+    } catch (error) {
+      if (error.code !== "ENOENT") console.warn("Kaia could not restore remembered sessions.");
+    }
+  }
   const jobs = new Map();
   const failures = new Map();
   let loginChecks = 0;
@@ -149,16 +164,54 @@ export function createServer({
     return `${cookieName}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${secure ? "; Secure" : ""}`;
   }
 
-  function sessionId(req) {
-    return req.headers.cookie?.split(";").map((part) => part.trim())
-      .find((part) => part.startsWith(`${cookieName}=`))?.slice(cookieName.length + 1);
+  function sessionKey(token) {
+    if (!/^[A-Za-z0-9_-]{32}$/.test(token ?? "")) return;
+    return createHmac("sha256", account.hash).update(token).digest("hex");
   }
 
-  function startSession(res, now) {
-    if (sessions.size >= 32) sessions.delete(sessions.keys().next().value);
-    const id = identifier();
-    sessions.set(id, now + (account.mustChangePassword ? 900_000 : sessionDuration));
-    res.setHeader("Set-Cookie", cookie(id, (sessions.get(id) - now) / 1000));
+  function sessionId(req) {
+    const token = req.headers.cookie?.split(";").map((part) => part.trim())
+      .find((part) => part.startsWith(`${cookieName}=`))?.slice(cookieName.length + 1);
+    return sessionKey(token);
+  }
+
+  function saveRemembered(next) {
+    if (rememberedFile) {
+      writeFileSync(`${rememberedFile}.tmp`, JSON.stringify(Object.fromEntries(next)), { mode: 0o600 });
+      renameSync(`${rememberedFile}.tmp`, rememberedFile);
+    }
+    remembered.clear();
+    for (const entry of next) remembered.set(...entry);
+  }
+
+  function revokeSession(id) {
+    if (remembered.has(id)) {
+      const next = new Map(remembered);
+      next.delete(id);
+      saveRemembered(next);
+    }
+    sessions.delete(id);
+  }
+
+  function hasSession(id) {
+    return sessions.has(id) || remembered.has(id);
+  }
+
+  function startSession(res, now, remember = false) {
+    const token = identifier();
+    const id = sessionKey(token);
+    const persistent = remember && !account.mustChangePassword;
+    const duration = account.mustChangePassword ? 900_000 : persistent ? rememberedDuration : sessionDuration;
+    if (persistent) {
+      const next = new Map(remembered);
+      if (next.size >= 32) next.delete(next.keys().next().value);
+      next.set(id, now + duration);
+      saveRemembered(next);
+    } else {
+      if (sessions.size >= 32) sessions.delete(sessions.keys().next().value);
+      sessions.set(id, now + duration);
+    }
+    res.setHeader("Set-Cookie", cookie(token, duration / 1000));
     return id;
   }
 
@@ -197,6 +250,7 @@ export function createServer({
 
   function expire(now) {
     for (const [id, expires] of sessions) if (now >= expires) sessions.delete(id);
+    for (const [id, expires] of remembered) if (now >= expires) remembered.delete(id);
     for (const [ip, attempt] of failures) if (now >= attempt.expires) failures.delete(ip);
     if (currentJob && now >= currentJob.expires) {
       currentJob.state = "error";
@@ -211,7 +265,7 @@ export function createServer({
   }
 
   async function login(req, res, now) {
-    const { email: enteredEmail, password } = await readJson(req);
+    const { email: enteredEmail, password, remember } = await readJson(req);
     if (!isPassword(password) || (emailLogin && !normalizeEmail(enteredEmail))) {
       throw new RequestError(400, emailLogin ? "Enter your email and password." : "Enter your access key.");
     }
@@ -221,13 +275,13 @@ export function createServer({
       return valid && (!emailLogin || normalizeEmail(enteredEmail) === email);
     }, 401, emailLogin ? "That email or password did not match." : "That access key did not match.");
     if (previous !== account) throw new RequestError(401, "Sign in with your current password.");
-    sessions.delete(sessionId(req));
-    startSession(res, now);
+    revokeSession(sessionId(req));
+    startSession(res, now, remember === true);
     json(res, 200, { signedIn: true });
   }
 
   async function changePassword(req, res, owner, now) {
-    const { currentPassword, newPassword } = await readJson(req);
+    const { currentPassword, newPassword, remember } = await readJson(req);
     if (!isPassword(currentPassword)) throw new RequestError(400, "Enter your current password.");
     if (!isPassword(newPassword) || newPassword.length < 7 || !newPassword.trim() || newPassword === currentPassword) {
       throw new RequestError(400, "Choose a different password with 7 to 256 characters.");
@@ -240,13 +294,14 @@ export function createServer({
       hash = await derive(newPassword, salt, 64);
       return true;
     }, 400, "That current password did not match.");
-    if (previous !== account || !sessions.has(owner)) throw new RequestError(401, "Sign in again to change your password.");
+    if (previous !== account || !hasSession(owner)) throw new RequestError(401, "Sign in again to change your password.");
     const next = { email, hash: `${salt.toString("hex")}:${hash.toString("hex")}`, mustChangePassword: false };
     writeFileSync(`${accountFile}.tmp`, JSON.stringify(next), { mode: 0o600 });
     renameSync(`${accountFile}.tmp`, accountFile);
     account = next;
     sessions.clear();
-    const replacement = startSession(res, Date.now());
+    remembered.clear();
+    const replacement = startSession(res, Date.now(), remember === true);
     for (const job of jobs.values()) if (job.owner === owner) job.owner = replacement;
     json(res, 200, { changed: true });
   }
@@ -364,7 +419,7 @@ export function createServer({
       if (method === "POST") checkOrigin(req);
       if (method === "POST" && path === "/api/login") return await login(req, res, now);
       const owner = sessionId(req);
-      const signedIn = sessions.has(owner);
+      const signedIn = hasSession(owner);
       if (method === "GET" && path === "/api/session") {
         return json(res, 200, signedIn
           ? { signedIn, emailLogin, mustChangePassword: account.mustChangePassword, online: online(now), models,
@@ -374,7 +429,7 @@ export function createServer({
       }
       if (!signedIn) throw new RequestError(401, "Sign in to Kaia.");
       if (method === "POST" && path === "/api/logout") {
-        sessions.delete(owner);
+        revokeSession(owner);
         res.setHeader("Set-Cookie", cookie("", 0));
         return json(res, 200, { signedIn: false });
       }
@@ -425,7 +480,7 @@ export function createServer({
         if (!online(Date.now())) throw new RequestError(503, "The home PC is offline. Start the Kaia bridge on that PC.");
         if (currentJob) throw new RequestError(409, "The home PC is already answering a message. Try again shortly.");
         if (jobs.size >= 32) throw new RequestError(429, "Too many recent messages. Try again shortly.");
-        if (body.webSearch === true && (!Object.hasOwn(body, "conversationId") || !canSearch(Date.now()))) {
+        if (body.webSearch === true && !canSearch(Date.now())) {
           throw new RequestError(503, "Web search is unavailable right now.");
         }
         const id = identifier();
@@ -440,7 +495,7 @@ export function createServer({
         currentJob = {
           id, owner, model: body.model, messages: conversation?.messages ?? messages, conversation,
           conversationId: conversation?.next.id,
-          searchMode: conversation && canSearch(Date.now()) ? (body.webSearch === true ? "manual" : "auto") : undefined,
+          searchMode: body.webSearch === true ? "manual" : conversation && canSearch(Date.now()) ? "auto" : undefined,
           state: "queued", expires: Date.now() + jobDuration,
         };
         jobs.set(id, currentJob);

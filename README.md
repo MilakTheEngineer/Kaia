@@ -4,9 +4,11 @@ A browser chat for a single household account. Railway runs the chat app. A Wind
 
 ## Kaia Desktop for Windows
 
-Run `powershell -NoProfile -ExecutionPolicy RemoteSigned -File .\desktop\Build-Desktop.ps1` to build the Windows x64 portable ZIP. Extract the ZIP and open **Kaia Desktop.exe**. Sign in with your Kaia account, then choose **Workspace** in the sidebar.
+Run `powershell -NoProfile -ExecutionPolicy RemoteSigned -File .\desktop\Build-Desktop.ps1` to build the Windows x64 portable ZIP. Extract the ZIP, open **Kaia Desktop.exe**, and sign in with your Kaia account.
 
-Choose a folder and describe the edit. Quote the text to change and Kaia can find it in a tracked file in your Git workspace. You can also select a UTF-8 text or source file up to 256 KB directly. Review the diff in **Changes**, then select **Apply change** to save it on that PC. Kaia sends the relevant file content and your request to Tauariki through the same service used by Chat.
+In the main chat, select **Choose project folder**, then describe the change normally. Kaia searches the chosen folder and uses relevant excerpts to propose an edit or a new text or source file up to 256 KB. Review the diff in **Changes**, then select **Apply change** to write it on that PC. Say `Find files named app.css` or `Search project files for "home-accent"` to list matches. Kaia sends the excerpts needed for edit proposals to Tauariki. Kaia Desktop remembers the selected project and trusted folder and stores its sign-in using Windows encryption.
+
+In a local project chat, ask Kaia to search the web for public information. Citation links open their sources. To save a file, say `Download https://example.org/report.pdf` or `Download source 1 as report.pdf` after a search. Review the URL and destination, then select **Download**. Download links must use public HTTPS, and Kaia saves files up to 25 MB inside the project.
 
 ## App service
 

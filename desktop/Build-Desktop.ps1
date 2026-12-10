@@ -40,7 +40,7 @@ try {
     $public = Join-Path $app 'public'
     $null = New-Item -ItemType Directory -Path $desktop, $public
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'package.json') -Destination $app
-    foreach ($file in 'main.js', 'preload.cjs', 'kaia-client.js', 'project.js', 'workspace-core.js', 'workspace-ui.js', 'workspace.html', 'workspace.css') {
+    foreach ($file in 'main.js', 'preload.cjs', 'kaia-client.js', 'project.js', 'workspace-core.js', 'download.js') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $desktop
     }
     $web = Join-Path (Split-Path -Parent $PSScriptRoot) 'public'
