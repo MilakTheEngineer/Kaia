@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Workspace · Kaia</title>
+  <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/workspace.css">
+  <script src="/workspace.js" type="module"></script>
+</head>
+<body>
+  <div id="home-ai" aria-label="Kaia">
+    <div class="home-chat workspace-shell">
+      <aside class="home-nav" aria-label="Kaia navigation">
+        <div class="home-brand">Kaia</div>
+        <a class="home-nav-link" href="/">Chat</a>
+        <a class="home-nav-link" href="/workspace" aria-current="page">Workspace</a>
+        <div class="workspace-folder">
+          <button type="button" data-folder disabled>Choose folder</button>
+          <p class="home-caption" data-root hidden></p>
+        </div>
+      </aside>
+      <main class="home-main" aria-labelledby="workspace-title">
+        <header class="home-top">
+          <h1 id="workspace-title">Workspace</h1>
+          <div class="home-top-controls">
+            <label class="home-picker"><span class="home-caption">Model</span><select data-model disabled></select></label>
+            <span class="home-version" aria-label="Kaia Desktop version {{KAIA_VERSION}}">{{KAIA_VERSION}}</span>
+          </div>
+        </header>
+        <div class="home-build workspace-body">
+          <div class="home-flow">
+            <div class="home-build-thread">
+              <div class="workspace-file">
+                <button type="button" data-file disabled>Choose file</button>
+                <p data-filename></p>
+              </div>
+              <details data-preview hidden>
+                <summary>File contents</summary>
+                <pre tabindex="0" data-source></pre>
+              </details>
+              <div class="home-messages" data-conversation role="log" aria-label="Workspace conversation"></div>
+              <p data-status class="home-caption" role="status"></p>
+            </div>
+            <div>
+              <p data-error class="home-error" role="alert" hidden></p>
+              <p class="home-caption workspace-notice" data-notice hidden>Kaia sends the relevant file content to Tauariki through the Kaia service when you send a request.</p>
+              <form class="home-compose" data-task>
+                <textarea rows="1" maxlength="1000" aria-label="File edit request" placeholder="Ask Kaia to edit this file" required disabled></textarea>
+                <button type="submit" class="home-primary" disabled>Send</button>
+              </form>
+            </div>
+          </div>
+          <aside class="home-changes" data-changes aria-labelledby="workspace-changes-title" hidden>
+            <div class="home-changes-header"><h2 id="workspace-changes-title">Changes</h2></div>
+            <p class="workspace-diff-file" data-change-file></p>
+            <pre tabindex="0" aria-label="Proposed file diff" data-diff></pre>
+            <div class="home-build-actions workspace-change-actions">
+              <button class="home-primary" type="button" data-apply>Apply change</button>
+              <button type="button" data-discard>Discard</button>
+            </div>
+          </aside>
+        </div>
+      </main>
+    </div>
+  </div>
+</body>
+</html>

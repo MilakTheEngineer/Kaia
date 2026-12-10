@@ -1,12 +1,12 @@
 import http from "node:http";
 import { randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { createBuilds } from "./builds.js";
-import { maxBuildResultBytes } from "./build-protocol.js";
 import { releaseVersion } from "./release-version.js";
+import { createProjectStore } from "./projects.js";
+import { attachmentLimits, parseAttachments } from "./attachments.js";
 
 const derive = promisify(scrypt);
 const hashFormat = /^[0-9a-f]{32}:[0-9a-f]{128}$/;
@@ -19,6 +19,7 @@ const models = [
 const sessionDuration = 12 * 60 * 60 * 1000;
 const jobDuration = 4 * 60 * 1000;
 const onlineDuration = 16_000;
+const chatUploadLimit = Math.ceil(attachmentLimits.images * attachmentLimits.imageBytes / 3) * 4 + 400_000;
 const identifier = () => randomBytes(24).toString("base64url");
 const files = new Map([
   ["/", ["text/html; charset=utf-8", "index.html"]],
@@ -48,9 +49,7 @@ async function readJson(req, limit = 128_000) {
   let bytes = 0;
   for await (const chunk of req) {
     bytes += chunk.length;
-    if (bytes > limit) {
-      throw new RequestError(413, limit === maxBuildResultBytes ? "This patch is too large." : "This conversation is too large.");
-    }
+    if (bytes > limit) throw new RequestError(413, "This request is too large.");
     chunks.push(chunk);
   }
   try {
@@ -101,6 +100,9 @@ export function createServer({
   secure = process.env.NODE_ENV === "production",
   deploymentCommit = process.env.RAILWAY_GIT_COMMIT_SHA,
   deploymentVolume = process.env.RAILWAY_VOLUME_MOUNT_PATH,
+  projectsFile = process.env.KAIA_PROJECTS_FILE ?? (deploymentVolume
+    ? join(deploymentVolume, "projects.json")
+    : join(dirname(fileURLToPath(import.meta.url)), "projects.local.json")),
 } = {}) {
   const email = normalizeEmail(accountEmail);
   const emailLogin = Boolean(accountEmail || accountFile || initialHash);
@@ -132,11 +134,10 @@ export function createServer({
   const failures = new Map();
   let loginChecks = 0;
   let bridgeSeen = 0;
+  let bridgeVision = [];
   let currentJob = null;
-  const githubApp = process.env.KAIA_GITHUB_APP_ID && process.env.KAIA_GITHUB_INSTALLATION_ID && process.env.KAIA_GITHUB_PRIVATE_KEY
-    ? { appId: process.env.KAIA_GITHUB_APP_ID, installationId: process.env.KAIA_GITHUB_INSTALLATION_ID, privateKey: process.env.KAIA_GITHUB_PRIVATE_KEY } : null;
-  const builds = createBuilds({ token: process.env.KAIA_BUILD_TOKEN, file: process.env.KAIA_BUILD_FILE, githubApp, RequestError });
   const version = releaseVersion(deploymentCommit, deploymentVolume);
+  const projects = createProjectStore(projectsFile, RequestError);
   const html = files.get("/")[1].toString("utf8").replaceAll("{{KAIA_VERSION}}", `v${version}`);
 
   function cookie(value, age) {
@@ -191,6 +192,9 @@ export function createServer({
     if (currentJob && now >= currentJob.expires) {
       currentJob.state = "error";
       currentJob.error = "The home PC stopped responding. Try again when it is online.";
+      delete currentJob.messages;
+      delete currentJob.conversation;
+      delete currentJob.partial;
       currentJob = null;
     }
     for (const [id, job] of jobs) if (now - job.expires > 60_000) jobs.delete(id);
@@ -244,12 +248,14 @@ export function createServer({
     }
     if (req.method !== "POST") throw new RequestError(405, "Use POST.");
     if (path === "/bridge/poll") {
-      const { worker } = await readJson(req);
+      const { worker, imageModels } = await readJson(req);
       if (typeof worker !== "string" || !/^[a-zA-Z0-9_-]{16,64}$/.test(worker)) {
         throw new RequestError(400, "Invalid bridge identity.");
       }
       bridgeSeen = now;
-      if (!currentJob || (currentJob.worker && currentJob.worker !== worker)) {
+      bridgeVision = Array.isArray(imageModels) ? models.map(({ id }) => id).filter((id) => imageModels.includes(id)) : [];
+      if (!currentJob || (currentJob.worker && currentJob.worker !== worker) ||
+          (currentJob.conversation?.requiresVision && !bridgeVision.includes(currentJob.model))) {
         return json(res, 200, { job: null });
       }
       const job = currentJob;
@@ -275,8 +281,9 @@ export function createServer({
     }
     if (path === "/bridge/result") {
       const { id, worker, reply, error } = await readJson(req);
+      expire(Date.now());
       const job = jobs.get(id);
-      if (!job || job.worker !== worker) throw new RequestError(404, "This request has expired.");
+      if (!job?.worker || job.worker !== worker) throw new RequestError(404, "This request has expired.");
       bridgeSeen = now;
       if (job.state === "complete" || job.state === "error") return json(res, 200, { received: true });
       if (typeof reply !== "string" && error !== true) throw new RequestError(400, "No answer was provided.");
@@ -285,10 +292,12 @@ export function createServer({
         job.state = "error";
       } else {
         job.reply = reply.trim().slice(0, 8_000);
+        if (job.conversation) projects.complete(job.conversation, job.reply);
         job.state = "complete";
       }
       delete job.messages;
       delete job.partial;
+      delete job.conversation;
       currentJob = null;
       return json(res, 200, { received: true });
     }
@@ -313,17 +322,14 @@ export function createServer({
         return res.end(path === "/" ? html : body);
       }
       if (path.startsWith("/bridge/")) return await bridge(req, res, path, now);
-      if (builds && path.startsWith("/build-worker/")) {
-        const readWorkerBody = path === "/build-worker/result" ? (request) => readJson(request, maxBuildResultBytes) : readJson;
-        return json(res, 200, await builds.worker(req, path, readWorkerBody));
-      }
       if (method === "POST") checkOrigin(req);
       if (method === "POST" && path === "/api/login") return await login(req, res, now);
       const owner = sessionId(req);
       const signedIn = sessions.has(owner);
       if (method === "GET" && path === "/api/session") {
         return json(res, 200, signedIn
-          ? { signedIn, emailLogin, mustChangePassword: account.mustChangePassword, online: online(now), models }
+          ? { signedIn, emailLogin, mustChangePassword: account.mustChangePassword, online: online(now), models,
+              projects: true, conversationHistory: true, attachmentLimits, imageModels: online(now) ? bridgeVision : [] }
           : { signedIn, emailLogin });
       }
       if (!signedIn) throw new RequestError(401, "Sign in to Kaia.");
@@ -336,26 +342,76 @@ export function createServer({
         return await changePassword(req, res, owner, now);
       }
       if (account.mustChangePassword) throw new RequestError(403, "Change your temporary password to use Kaia.");
-      if (method === "GET" && path === "/api/status") return json(res, 200, { online: online(now) });
-      if (method === "GET" && path === "/api/build" && !builds) return json(res, 200, { enabled: false });
-      if (builds && (path === "/api/build" || path.startsWith("/api/build/"))) {
-        return json(res, 200, await builds.user(method, path, method === "POST" ? await readJson(req) : {}));
+      if (method === "GET" && path === "/api/status") {
+        return json(res, 200, { online: online(now), imageModels: online(now) ? bridgeVision : [] });
+      }
+      if (method === "GET" && path === "/api/projects") return json(res, 200, projects.overview());
+      if (method === "POST" && path === "/api/projects") {
+        return json(res, 201, projects.create(await readJson(req)));
+      }
+      const projectAction = /^\/api\/projects\/([\w-]+)\/(settings|sources)(?:\/([\w-]+)\/remove)?$/.exec(path);
+      if (method === "POST" && projectAction) {
+        const [, id, action, sourceId] = projectAction;
+        const body = await readJson(req, action === "sources" && !sourceId ? 650_000 : 128_000);
+        if (action === "settings" && !sourceId) return json(res, 200, projects.edit(id, body));
+        if (action === "sources") {
+          return json(res, 200, sourceId ? projects.removeSource(id, sourceId) : projects.addSources(id, body));
+        }
+      }
+      if (method === "GET" && path === "/api/conversations/archived") {
+        return json(res, 200, { conversations: projects.history(true) });
+      }
+      if (method === "POST" && path === "/api/conversations/search") {
+        return json(res, 200, { conversations: projects.search(await readJson(req)) });
+      }
+      const conversation = /^\/api\/conversations\/([\da-f-]{36})(?:\/(archive|unarchive|delete))?$/.exec(path);
+      if (conversation) {
+        const [, id, action] = conversation;
+        if (method === "GET" && !action) return json(res, 200, projects.conversation(id));
+        if (method === "POST" && action) {
+          if (currentJob?.conversation?.next.id === id) {
+            throw new RequestError(409, "Wait for the reply to finish before managing this chat.");
+          }
+          const history = projects.changeHistory(id, action);
+          if (action === "delete") {
+            for (const [jobId, job] of jobs) if (job.conversationId === id) jobs.delete(jobId);
+          }
+          return json(res, 200, history);
+        }
       }
       if (method === "POST" && path === "/api/chat") {
-        const body = await readJson(req);
+        const body = await readJson(req, chatUploadLimit);
         const messages = messagesFrom(body);
         if (!online(Date.now())) throw new RequestError(503, "The home PC is offline. Start the Kaia bridge on that PC.");
         if (currentJob) throw new RequestError(409, "The home PC is already answering a message. Try again shortly.");
         if (jobs.size >= 32) throw new RequestError(429, "Too many recent messages. Try again shortly.");
         const id = identifier();
-        currentJob = { id, owner, model: body.model, messages, state: "queued", expires: Date.now() + jobDuration };
+        const uploads = parseAttachments(body.attachments, RequestError);
+        if (uploads.length && !Object.hasOwn(body, "conversationId")) {
+          throw new RequestError(400, "Open a saved chat or start a new one to attach files.");
+        }
+        const conversation = Object.hasOwn(body, "conversationId")
+          ? projects.prepareChat(body, messages, models.find(({ id }) => id === body.model).label,
+            uploads, bridgeVision.includes(body.model))
+          : undefined;
+        currentJob = {
+          id, owner, model: body.model, messages: conversation?.messages ?? messages, conversation,
+          conversationId: conversation?.next.id,
+          state: "queued", expires: Date.now() + jobDuration,
+        };
         jobs.set(id, currentJob);
-        return json(res, 202, { id });
+        return json(res, 202, {
+          id, conversationId: conversation?.next.id,
+          attachments: conversation?.metadata.length ? conversation.metadata : undefined,
+        });
       }
       if (method === "GET" && path.startsWith("/api/chat/")) {
         const job = jobs.get(path.slice("/api/chat/".length));
         if (!job || job.owner !== owner) throw new RequestError(404, "This request has expired.");
-        return json(res, 200, { state: job.state, reply: job.reply, error: job.error, partial: job.partial });
+        const archived = job.conversationId && job.state === "complete"
+          ? Boolean(projects.conversation(job.conversationId).archived)
+          : undefined;
+        return json(res, 200, { state: job.state, reply: job.reply, error: job.error, partial: job.partial, archived });
       }
       throw new RequestError(404, "Page not found.");
     } catch (error) {
