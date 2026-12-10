@@ -38,7 +38,7 @@ Attachments are stored alongside the conversation store, in a directory with the
 
 ## Web search in chat
 
-Set `BRAVE_SEARCH_API_KEY` on the Kaia server and run the updated Windows bridge to enable search. Kaia can search automatically when a question needs current or sourced information. In the browser, select **+ → Web search** before sending to request a search explicitly. In either client, ask Kaia to search the web in the message itself.
+Set `TAVILY_API_KEY` on the Kaia server and run the updated Windows bridge to enable search. Kaia uses Tavily's basic search at one credit per request. Kaia can search automatically when a question needs current or sourced information. In the browser, select **+ → Web search** before sending to request a search explicitly. In either client, ask Kaia to search the web in the message itself.
 
 Inline citations open the linked source. In the browser, use **Sources** to see the links returned for that reply. The bridge prepares a short public search phrase using the conversation. The search provider receives that phrase, and Kaia uses the result excerpts to write its answer.
 
