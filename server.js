@@ -102,7 +102,7 @@ export function createServer({
   secure = process.env.NODE_ENV === "production",
   deploymentCommit = process.env.RAILWAY_GIT_COMMIT_SHA,
   deploymentVolume = process.env.RAILWAY_VOLUME_MOUNT_PATH,
-  braveSearchKey = process.env.BRAVE_SEARCH_API_KEY,
+  tavilySearchKey = process.env.TAVILY_API_KEY,
   searchFetch = fetch,
   projectsFile = process.env.KAIA_PROJECTS_FILE ?? (deploymentVolume
     ? join(deploymentVolume, "projects.json")
@@ -132,7 +132,7 @@ export function createServer({
     mkdirSync(dirname(accountFile), { recursive: true });
   }
   const expectedBridge = Buffer.from(`Bearer ${bridgeToken}`);
-  const searchWeb = createWebSearch(braveSearchKey, searchFetch);
+  const searchWeb = createWebSearch(tavilySearchKey, searchFetch);
   const cookieName = secure ? "__Host-home-ai" : "home-ai";
   const sessions = new Map();
   const remembered = new Map();

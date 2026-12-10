@@ -41,18 +41,21 @@ async function logIn(request) {
 
 test("web search is scoped to a chat job and persists only citations from the search provider", async (t) => {
   const calls = [];
-  const source = { title: "Public report", url: "https://example.org/report", description: "A public fact." };
+  const source = { title: "Public report", url: "https://example.org/report", content: "A public fact." };
   const request = await start(t, {
-    braveSearchKey: "fixture-key",
+    tavilySearchKey: "fixture-key",
     searchFetch: async (url, options) => {
       calls.push({ url, options });
-      if (url.searchParams.get("q") === "unavailable") return new Response(null, { status: 429 });
-      return Response.json({ web: { results: [
-        { title: "Invalid", url: "javascript:alert(1)", description: "Unsafe source." },
-        { title: "Credentials", url: "https://private:credentials@example.org/", description: "Unsafe source." },
+      const { query } = JSON.parse(options.body);
+      if (query === "unavailable") return new Response(null, { status: 429 });
+      if (query === "empty") return Response.json({ results: [] });
+      if (query === "malformed") return Response.json({ unexpected: [] });
+      return Response.json({ results: [
+        { title: "Invalid", url: "javascript:alert(1)", content: "Unsafe source." },
+        { title: "Credentials", url: "https://private:credentials@example.org/", content: "Unsafe source." },
         source,
         source,
-      ] } });
+      ] });
     },
   });
   const auth = await logIn(request);
@@ -81,12 +84,16 @@ test("web search is scoped to a chat job and persists only citations from the se
   assert.equal((await liveBridge("search", { id, query: "" })).status, 400);
   const retrieved = (await liveBridge("search", { id, query: " latest    report " })).data;
   assert.equal(retrieved.status, "complete");
-  assert.deepEqual(retrieved.sources, [{ id: 1, title: source.title, url: source.url, text: source.description }]);
+  assert.deepEqual(retrieved.sources, [{ id: 1, title: source.title, url: source.url, text: source.content }]);
   assert.deepEqual((await liveBridge("search", { id, query: "latest report" })).data, retrieved);
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].url.origin, "https://api.search.brave.com");
-  assert.equal(calls[0].url.searchParams.get("q"), "latest report");
-  assert.equal(calls[0].options.headers["X-Subscription-Token"], "fixture-key");
+  assert.equal(calls[0].url.href, "https://api.tavily.com/search");
+  assert.equal(calls[0].options.method, "POST");
+  assert.equal(calls[0].options.headers.Authorization, "Bearer fixture-key");
+  assert.deepEqual(JSON.parse(calls[0].options.body), {
+    query: "latest report", search_depth: "basic", max_results: 6, auto_parameters: false,
+    include_answer: false, include_raw_content: false,
+  });
   assert.equal((await getReply(id)).data.searching, true);
   await liveBridge("result", { id, reply: "The public report said this [1]." });
   const references = { status: "complete", sources: [{ id: 1, title: source.title, url: source.url }] };
@@ -117,6 +124,13 @@ test("web search is scoped to a chat job and persists only citations from the se
   await liveBridge("search", { id: projectLookup.data.id, query: "latest report" });
   await liveBridge("result", { id: projectLookup.data.id, reply: "Release notes [1]." });
   assert.deepEqual((await getReply(projectLookup.data.id)).data.search, references);
+
+  for (const [query, status] of [["empty", "empty"], ["malformed", "unavailable"]]) {
+    const next = (await queue("Search the web again.", true)).data;
+    await liveBridge("poll", { webSearch: true });
+    assert.deepEqual((await liveBridge("search", { id: next.id, query })).data, { status, sources: [] });
+    await liveBridge("result", { id: next.id, reply: "No source was available." });
+  }
 });
 
 test("chat search, archive, restore and delete stay consistent on disk and across sessions", async (t) => {
