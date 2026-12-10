@@ -112,7 +112,10 @@ function openWindow() {
       sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false,
     },
   });
-  window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  window.webContents.setWindowOpenHandler(({ url }) => {
+    if (client.canOpenSource(url)) void shell.openExternal(url).catch(() => {});
+    return { action: "deny" };
+  });
   window.webContents.on("will-navigate", (event, destination) => {
     const url = new URL(destination);
     if (internal(url) && ["/", "/workspace"].includes(url.pathname)) return;

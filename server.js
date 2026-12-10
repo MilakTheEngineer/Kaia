@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import { releaseVersion } from "./release-version.js";
 import { createProjectStore } from "./projects.js";
 import { attachmentLimits, parseAttachments } from "./attachments.js";
+import { createWebSearch, searchQuery } from "./web-search.js";
 
 const derive = promisify(scrypt);
 const hashFormat = /^[0-9a-f]{32}:[0-9a-f]{128}$/;
@@ -100,6 +101,8 @@ export function createServer({
   secure = process.env.NODE_ENV === "production",
   deploymentCommit = process.env.RAILWAY_GIT_COMMIT_SHA,
   deploymentVolume = process.env.RAILWAY_VOLUME_MOUNT_PATH,
+  braveSearchKey = process.env.BRAVE_SEARCH_API_KEY,
+  searchFetch = fetch,
   projectsFile = process.env.KAIA_PROJECTS_FILE ?? (deploymentVolume
     ? join(deploymentVolume, "projects.json")
     : join(dirname(fileURLToPath(import.meta.url)), "projects.local.json")),
@@ -128,6 +131,7 @@ export function createServer({
     mkdirSync(dirname(accountFile), { recursive: true });
   }
   const expectedBridge = Buffer.from(`Bearer ${bridgeToken}`);
+  const searchWeb = createWebSearch(braveSearchKey, searchFetch);
   const cookieName = secure ? "__Host-home-ai" : "home-ai";
   const sessions = new Map();
   const jobs = new Map();
@@ -135,6 +139,7 @@ export function createServer({
   let loginChecks = 0;
   let bridgeSeen = 0;
   let bridgeVision = [];
+  let bridgeSearch = false;
   let currentJob = null;
   const version = releaseVersion(deploymentCommit, deploymentVolume);
   const projects = createProjectStore(projectsFile, RequestError);
@@ -186,6 +191,10 @@ export function createServer({
     return now - bridgeSeen < onlineDuration || currentJob?.state === "running";
   }
 
+  function canSearch(now) {
+    return Boolean(searchWeb && bridgeSearch && online(now));
+  }
+
   function expire(now) {
     for (const [id, expires] of sessions) if (now >= expires) sessions.delete(id);
     for (const [ip, attempt] of failures) if (now >= attempt.expires) failures.delete(ip);
@@ -195,6 +204,7 @@ export function createServer({
       delete currentJob.messages;
       delete currentJob.conversation;
       delete currentJob.partial;
+      delete currentJob.searchRequest;
       currentJob = null;
     }
     for (const [id, job] of jobs) if (now - job.expires > 60_000) jobs.delete(id);
@@ -248,20 +258,38 @@ export function createServer({
     }
     if (req.method !== "POST") throw new RequestError(405, "Use POST.");
     if (path === "/bridge/poll") {
-      const { worker, imageModels } = await readJson(req);
+      const { worker, imageModels, webSearch } = await readJson(req);
       if (typeof worker !== "string" || !/^[a-zA-Z0-9_-]{16,64}$/.test(worker)) {
         throw new RequestError(400, "Invalid bridge identity.");
       }
       bridgeSeen = now;
+      bridgeSearch = webSearch === true;
       bridgeVision = Array.isArray(imageModels) ? models.map(({ id }) => id).filter((id) => imageModels.includes(id)) : [];
       if (!currentJob || (currentJob.worker && currentJob.worker !== worker) ||
-          (currentJob.conversation?.requiresVision && !bridgeVision.includes(currentJob.model))) {
+          (currentJob.conversation?.requiresVision && !bridgeVision.includes(currentJob.model)) ||
+          (currentJob.searchMode && !bridgeSearch)) {
         return json(res, 200, { job: null });
       }
       const job = currentJob;
       job.worker = worker;
       job.state = "running";
-      return json(res, 200, { job: { id: job.id, model: job.model, messages: job.messages }, partials: true });
+      return json(res, 200, {
+        job: { id: job.id, model: job.model, messages: job.messages, search: job.searchMode },
+        partials: true,
+      });
+    }
+    if (path === "/bridge/search") {
+      const { id, worker, query } = await readJson(req);
+      expire(Date.now());
+      const job = jobs.get(id);
+      if (!job?.worker || job.worker !== worker || job.state !== "running" || !job.searchMode) {
+        throw new RequestError(404, "Web search is unavailable for this request.");
+      }
+      const phrase = searchQuery(query);
+      if (!phrase) throw new RequestError(400, "Send a web search query up to 300 characters.");
+      bridgeSeen = Date.now();
+      job.searchRequest ??= searchWeb(phrase);
+      return json(res, 200, await job.searchRequest);
     }
     if (path === "/bridge/partial") {
       const { id, worker, sequence, text } = await readJson(req);
@@ -280,7 +308,7 @@ export function createServer({
       return json(res, 200, { received: true });
     }
     if (path === "/bridge/result") {
-      const { id, worker, reply, error } = await readJson(req);
+      const { id, worker, reply, error, searchUnavailable } = await readJson(req);
       expire(Date.now());
       const job = jobs.get(id);
       if (!job?.worker || job.worker !== worker) throw new RequestError(404, "This request has expired.");
@@ -291,13 +319,24 @@ export function createServer({
         job.error = "Ollama could not answer on the home PC. Check that Ollama is running and try again.";
         job.state = "error";
       } else {
-        job.reply = reply.trim().slice(0, 8_000);
-        if (job.conversation) projects.complete(job.conversation, job.reply);
+        const answer = reply.trim().slice(0, 8_000);
+        const searched = job.searchRequest && await job.searchRequest;
+        if (job.state !== "running") return json(res, 200, { received: true });
+        expire(Date.now());
+        if (job.state !== "running") return json(res, 200, { received: true });
+        const search = searched
+          ? { status: searched.status, sources: searched.sources.map(({ id, title, url }) => ({ id, title, url })) }
+          : job.searchMode && (job.searchMode === "manual" || searchUnavailable === true)
+            ? { status: "unavailable", sources: [] } : undefined;
+        if (job.conversation) projects.complete(job.conversation, answer, search);
+        job.reply = answer;
+        job.search = search;
         job.state = "complete";
       }
       delete job.messages;
       delete job.partial;
       delete job.conversation;
+      delete job.searchRequest;
       currentJob = null;
       return json(res, 200, { received: true });
     }
@@ -329,7 +368,8 @@ export function createServer({
       if (method === "GET" && path === "/api/session") {
         return json(res, 200, signedIn
           ? { signedIn, emailLogin, mustChangePassword: account.mustChangePassword, online: online(now), models,
-              projects: true, conversationHistory: true, attachmentLimits, imageModels: online(now) ? bridgeVision : [] }
+              projects: true, conversationHistory: true, attachmentLimits, imageModels: online(now) ? bridgeVision : [],
+              webSearch: canSearch(now) }
           : { signedIn, emailLogin });
       }
       if (!signedIn) throw new RequestError(401, "Sign in to Kaia.");
@@ -343,7 +383,7 @@ export function createServer({
       }
       if (account.mustChangePassword) throw new RequestError(403, "Change your temporary password to use Kaia.");
       if (method === "GET" && path === "/api/status") {
-        return json(res, 200, { online: online(now), imageModels: online(now) ? bridgeVision : [] });
+        return json(res, 200, { online: online(now), imageModels: online(now) ? bridgeVision : [], webSearch: canSearch(now) });
       }
       if (method === "GET" && path === "/api/projects") return json(res, 200, projects.overview());
       if (method === "POST" && path === "/api/projects") {
@@ -385,6 +425,9 @@ export function createServer({
         if (!online(Date.now())) throw new RequestError(503, "The home PC is offline. Start the Kaia bridge on that PC.");
         if (currentJob) throw new RequestError(409, "The home PC is already answering a message. Try again shortly.");
         if (jobs.size >= 32) throw new RequestError(429, "Too many recent messages. Try again shortly.");
+        if (body.webSearch === true && (!Object.hasOwn(body, "conversationId") || !canSearch(Date.now()))) {
+          throw new RequestError(503, "Web search is unavailable right now.");
+        }
         const id = identifier();
         const uploads = parseAttachments(body.attachments, RequestError);
         if (uploads.length && !Object.hasOwn(body, "conversationId")) {
@@ -397,6 +440,7 @@ export function createServer({
         currentJob = {
           id, owner, model: body.model, messages: conversation?.messages ?? messages, conversation,
           conversationId: conversation?.next.id,
+          searchMode: conversation && canSearch(Date.now()) ? (body.webSearch === true ? "manual" : "auto") : undefined,
           state: "queued", expires: Date.now() + jobDuration,
         };
         jobs.set(id, currentJob);
@@ -411,7 +455,10 @@ export function createServer({
         const archived = job.conversationId && job.state === "complete"
           ? Boolean(projects.conversation(job.conversationId).archived)
           : undefined;
-        return json(res, 200, { state: job.state, reply: job.reply, error: job.error, partial: job.partial, archived });
+        return json(res, 200, {
+          state: job.state, reply: job.reply, error: job.error, partial: job.partial, archived,
+          searching: job.searchRequest && !job.partial ? true : undefined, search: job.search,
+        });
       }
       throw new RequestError(404, "Page not found.");
     } catch (error) {

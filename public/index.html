@@ -98,12 +98,16 @@
           <div>
             <p class="home-error" data-chat-error role="alert" hidden></p>
             <form class="home-compose" data-compose>
-              <div class="home-attachment-list" data-draft-attachments hidden></div>
+              <div class="home-attachment-list" data-composer-selections hidden>
+                <div class="home-attachment-list" data-draft-attachments hidden></div>
+                <button class="home-search-selection" type="button" data-clear-web-search aria-label="Remove Web search" hidden>Web search ×</button>
+              </div>
               <details class="home-attach" data-attach-menu hidden>
                 <summary aria-label="Add attachments">＋</summary>
                 <div class="home-attach-options">
                   <button type="button" data-attach-pick>Add photos &amp; files</button>
                   <p class="home-caption" data-attach-limits></p>
+                  <button type="button" data-web-search hidden>Web search</button>
                 </div>
               </details>
               <input type="file" data-attach-input aria-label="Choose attachments" multiple hidden>
@@ -117,6 +121,15 @@
         </div>
       </main>
     </div>
+    <dialog class="home-dialog home-web-sources" data-web-sources aria-labelledby="web-sources-title">
+      <div class="home-dialog-content">
+        <h2 id="web-sources-title">Sources</h2>
+        <ul data-web-sources-list></ul>
+        <div class="home-dialog-actions">
+          <button type="button" data-close-dialog>Close</button>
+        </div>
+      </div>
+    </dialog>
     <dialog class="home-dialog home-history-dialog" data-search-dialog aria-labelledby="history-search-title">
       <div class="home-dialog-content">
         <h2 id="history-search-title">Search chats</h2>

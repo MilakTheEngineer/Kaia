@@ -39,6 +39,76 @@ async function logIn(request) {
   return { cookie: token.split(";")[0] };
 }
 
+test("web search is scoped to a chat job and persists only citations from the search provider", async (t) => {
+  const calls = [];
+  const source = { title: "Public report", url: "https://example.org/report", description: "A public fact." };
+  const request = await start(t, {
+    braveSearchKey: "fixture-key",
+    searchFetch: async (url, options) => {
+      calls.push({ url, options });
+      if (url.searchParams.get("q") === "unavailable") return new Response(null, { status: 429 });
+      return Response.json({ web: { results: [
+        { title: "Invalid", url: "javascript:alert(1)", description: "Unsafe source." },
+        { title: "Credentials", url: "https://private:credentials@example.org/", description: "Unsafe source." },
+        source,
+        source,
+      ] } });
+    },
+  });
+  const auth = await logIn(request);
+  const api = (path, body) => request(path, body, auth);
+  const liveBridge = (route, payload) => request(`/bridge/${route}`, { worker, ...payload }, bridgeHeaders);
+  const queue = (content, webSearch = false) => api("/api/chat", {
+    model, conversationId: null, webSearch, messages: [{ role: "user", content }],
+  });
+  const getReply = (id) => api(`/api/chat/${id}`);
+  const { data: signedOut } = await request("/api/session");
+  assert.equal(signedOut.webSearch, undefined);
+  await liveBridge("poll");
+  assert.equal((await api("/api/session")).data.webSearch, false);
+  assert.equal((await queue("Find a public report.", true)).status, 503);
+  await liveBridge("poll", { webSearch: true });
+  assert.equal((await api("/api/status")).data.webSearch, true);
+
+  const current = await queue("What were the latest findings?");
+  assert.equal(current.status, 202);
+  const id = current.data.id;
+  assert.equal((await liveBridge("search", { id, query: "latest report" })).status, 404);
+  assert.equal((await liveBridge("poll")).data.job, null);
+  assert.equal((await liveBridge("poll", { webSearch: true })).data.job.search, "auto");
+  assert.equal((await request("/bridge/search", { worker, id, query: "latest report" })).status, 401);
+  assert.equal((await liveBridge("search", { id, worker: "another_worker_1234", query: "latest report" })).status, 404);
+  assert.equal((await liveBridge("search", { id, query: "" })).status, 400);
+  const retrieved = (await liveBridge("search", { id, query: " latest    report " })).data;
+  assert.equal(retrieved.status, "complete");
+  assert.deepEqual(retrieved.sources, [{ id: 1, title: source.title, url: source.url, text: source.description }]);
+  assert.deepEqual((await liveBridge("search", { id, query: "latest report" })).data, retrieved);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url.origin, "https://api.search.brave.com");
+  assert.equal(calls[0].url.searchParams.get("q"), "latest report");
+  assert.equal(calls[0].options.headers["X-Subscription-Token"], "fixture-key");
+  assert.equal((await getReply(id)).data.searching, true);
+  await liveBridge("result", { id, reply: "The public report said this [1]." });
+  const references = { status: "complete", sources: [{ id: 1, title: source.title, url: source.url }] };
+  assert.deepEqual((await getReply(id)).data.search, references);
+  assert.deepEqual((await api(`/api/conversations/${current.data.conversationId}`)).data.messages[1].search, references);
+  assert.equal((await liveBridge("search", { id, query: "later" })).status, 404);
+
+  const timeless = (await queue("What is 3 plus 4?")).data;
+  assert.equal((await liveBridge("poll", { webSearch: true })).data.job.search, "auto");
+  await liveBridge("result", { id: timeless.id, reply: "Seven." });
+  assert.equal((await getReply(timeless.id)).data.search, undefined);
+  assert.equal(calls.length, 1);
+
+  const explicit = (await queue("Find a public report.", true)).data;
+  assert.equal((await liveBridge("poll", { webSearch: true })).data.job.search, "manual");
+  assert.deepEqual((await liveBridge("search", { id: explicit.id, query: "unavailable" })).data, {
+    status: "unavailable", sources: [],
+  });
+  await liveBridge("result", { id: explicit.id, reply: "I could not verify this on the web." });
+  assert.deepEqual((await getReply(explicit.id)).data.search, { status: "unavailable", sources: [] });
+});
+
 test("chat search, archive, restore and delete stay consistent on disk and across sessions", async (t) => {
   const folder = mkdtempSync(join(tmpdir(), "kaia-history-"));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
