@@ -7,6 +7,18 @@ export function searchQuery(value) {
   return query.length <= 300 && !/[\u0000-\u001f\u007f]/u.test(query) ? query : "";
 }
 
+export function asksAboutWebSearch(value) {
+  return /^(?:can|could|do|does) (?:you|kaia) (?:do |perform |run |use |make |access )?(?:(?:the )?(?:web|internet|online)(?: searches?| search| browsing)?|(?:browse|search) (?:the )?(?:web|internet|online))(?: (?:now|yet|here|in this chat|today))*[?!.]*$/i.test(value.trim());
+}
+
+export function explicitWebQuery(value) {
+  const match = /^(?:(?:please|can you|could you|would you)\s+)*(?:search|look up|look)\s+(?:on\s+)?(?:the\s+)?(?:web|internet|online)\s+(?:for\s+|about\s+)?(.+)$/is.exec(value.trim());
+  if (!match) return "";
+  const subject = match[1].replace(/(?:[.,;]\s*|\s+and\s+)(?:please\s+)?(?:cite|link|include|show|provide)\s+(?:me\s+)?(?:the\s+)?(?:official\s+|clickable\s+)?(?:sources?|citations?|links?).*$/i, "");
+  if (/(?:[a-z]:[\\/]|\\\\|(?:^|\s)(?:~\/|\.{1,2}\/|\/(?:home|etc|users)\/)|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b(?:api key|access token|password)\s*[:=]|\bmy\s+(?:private|internal|local|files?|project|workspace|computer|pc)\b)/i.test(subject)) return "";
+  return /^(?:again|it|this|that)[?!.]*$/i.test(subject) ? "" : searchQuery(subject);
+}
+
 export function createWebSearch(apiKey, fetcher = fetch) {
   const key = apiKey?.trim();
   if (!key) return null;
@@ -22,10 +34,16 @@ export function createWebSearch(apiKey, fetcher = fetch) {
         redirect: "error",
         signal: AbortSignal.timeout(6_000),
       });
-      if (!response.ok) throw new Error("Search provider rejected the request.");
+      if (!response.ok) {
+        console.warn(`Tavily search returned HTTP ${response.status}.`);
+        return { status: "unavailable", sources: [] };
+      }
       const data = await response.json();
       const results = data?.results;
-      if (!Array.isArray(results)) throw new Error("Invalid search response.");
+      if (!Array.isArray(results)) {
+        console.warn("Tavily search returned an invalid response.");
+        return { status: "unavailable", sources: [] };
+      }
       const sources = [];
       const seen = new Set();
       for (const entry of results) {
@@ -39,7 +57,8 @@ export function createWebSearch(apiKey, fetcher = fetch) {
         if (sources.length === maximumSources) break;
       }
       return { status: sources.length ? "complete" : "empty", sources };
-    } catch {
+    } catch (error) {
+      console.warn(error?.name === "TimeoutError" ? "Tavily search timed out." : "Kaia could not reach Tavily search.");
       return { status: "unavailable", sources: [] };
     }
   };

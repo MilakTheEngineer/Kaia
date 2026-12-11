@@ -131,6 +131,28 @@ test("web search is scoped to a chat job and persists only citations from the se
     assert.deepEqual((await liveBridge("search", { id: next.id, query })).data, { status, sources: [] });
     await liveBridge("result", { id: next.id, reply: "No source was available." });
   }
+
+  const capability = await queue("Can you do internet searches now?");
+  assert.equal((await getReply(capability.data.id)).data.state, "complete");
+  assert.match((await getReply(capability.data.id)).data.reply, /Web search is available/);
+  assert.equal((await liveBridge("poll", { webSearch: true })).data.job, null);
+
+  const direct = await queue("Search the web for RFC 9110 and cite the sources.");
+  assert.equal(direct.status, 202);
+  const assignment = (await liveBridge("poll", { webSearch: true })).data.job;
+  assert.equal(assignment.search, undefined);
+  assert.equal(assignment.messages[0].role, "system");
+  assert.match(assignment.messages[0].content, /A public fact/);
+  assert.equal(JSON.parse(calls.at(-1).options.body).query, "RFC 9110");
+  await liveBridge("result", { id: direct.data.id, reply: "Here is the public fact." });
+  const completed = (await getReply(direct.data.id)).data;
+  assert.deepEqual(completed.search, references);
+  assert.match(completed.reply, /Sources: \[1\]/);
+
+  const priorCount = calls.length;
+  await queue("Search the web for my private project at C:\\Users\\Mika\\notes.txt.");
+  assert.equal((await liveBridge("poll", { webSearch: true })).data.job.search, "auto");
+  assert.equal(calls.length, priorCount);
 });
 
 test("chat search, archive, restore and delete stay consistent on disk and across sessions", async (t) => {
