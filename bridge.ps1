@@ -77,7 +77,7 @@ Decide whether the latest question needs a web search. Search for explicit reque
             stream = $false
             think = $false
             keep_alive = '4m'
-            options = @{ num_ctx = 4096; num_predict = 128; temperature = 0 }
+            options = @{ num_ctx = 8192; num_predict = 128; temperature = 0 }
             format = @{
                 type = 'object'
                 properties = @{ query = @{ type = @('string', 'null') } }
@@ -88,7 +88,7 @@ Decide whether the latest question needs a web search. Search for explicit reque
                 @{ role = 'system'; content = $instruction + " UTC date: $([DateTime]::UtcNow.ToString('yyyy-MM-dd'))." }
                 @{ role = 'user'; content = (ConvertTo-Json -InputObject $questions -Compress) }
             )
-        } @{} 24
+        } @{} 60
         $parsed = $plan.message.content | ConvertFrom-Json
         $query = if ($parsed.query -is [string]) { $parsed.query.Trim() } else { '' }
         if ($query -and $query.Length -le 300) {
